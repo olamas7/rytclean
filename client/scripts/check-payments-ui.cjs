@@ -13,6 +13,7 @@ async function main() {
             export { default as Checkout } from './src/views/Customer/CustomerPaymentCheckout';
             export { default as Payments } from './src/views/Customer/CustomerPayments';
             export { default as Billing } from './src/views/Management/Accountant/BillingWorkspace';
+            export { default as Correction } from './src/views/Management/Accountant/PaymentCorrectionForm';
             export { printPaymentReceipt, printSubscriptionBill } from './src/utils/accountPrinting';
             export { paymentMethods, paymentMethodLabel, paymentSourceLabel } from './src/utils/paymentMethods';
         `, resolveDir: process.cwd(), loader: 'jsx' },
@@ -33,9 +34,20 @@ async function main() {
         assert.match(root, /Loading payment options/); assert.doesNotMatch(root, /Inline section navigation/);
         assert.match(render(ui.Checkout, '/pay?view=pay'), /Back to Customer Payment/);
         assert.match(render(ui.Checkout, '/pay?view=status&reference=ryt_test'), /Back to Pay Customer/);
-        assert.match(render(ui.Payments, '/customer/payments'), /\*412\*99#/);
+        global.localStorage = { getItem: (key) => key === 'admin_role' ? 'Customer' : null };
+        assert.match(render(ui.Payments, '/customer/payments'), /My Payments &amp; Balance/);
+        global.localStorage = { getItem: () => 'Admin' };
         const billing = render(ui.Billing, '/billing', { initialTab: 'payments' });
         assert.match(billing, /Paystack Transactions/); assert.match(billing, /Payments \/ Receipts/);
+        assert.match(billing, /Payment Corrections/);
+        assert.match(render(ui.Billing, '/billing?view=correction&payment=42'), /Back to Client Billing/);
+        const correction = render(ui.Correction, '/billing?view=correction&payment=42', {
+            payment: { id: '42', amountCents: 5025, receipt: 'RCPT-42', reference: 'test-ref', fullName: 'AMA', customerId: '12345' },
+            accounts: [], onSave() {}, onCancel() {}
+        });
+        assert.match(correction, /Intended Customer Tag ID/);
+        assert.match(correction, /I called the payer/);
+        assert.match(correction, /<button[^>]*disabled[^>]*>Submit for Approval/);
         assert.match(billing, /staff-recorded/);
         assert.deepEqual(ui.paymentMethods.map((item) => item.value).sort(), ['bank_transfer', 'bank_wire', 'cash', 'cheque', 'mobile_money', 'other']);
         assert.equal(ui.paymentMethodLabel('paystack'), 'Paystack (Online)');
@@ -53,7 +65,7 @@ async function main() {
         assert.match(document, /INV-202611-12345/);
         assert.match(fs.readFileSync('src/routes/index.jsx', 'utf8'), /path: '\/pay'/);
         const source = fs.readFileSync('src/views/Customer/CustomerPaymentCheckout.jsx', 'utf8');
-        for (const field of ['Five-digit Customer ID', 'Amount (GHS)', 'Payment Phone Number', 'Mobile Money Network', 'Payment Contact Email', 'One-time Password (OTP)', 'Print / Save Receipt']) assert.ok(source.includes(field), field);
+        for (const field of ['Customer Tag ID', 'Amount (GHS)', 'Payment Phone Number', 'Mobile Money Network', 'Payment Contact Email', 'One-time Password (OTP)', 'Print / Save Receipt']) assert.ok(source.includes(field), field);
         assert.doesNotMatch(source, /liveConfirmed|LIVE PAYMENTS|I understand this is|Names are masked/);
         assert.match(source, /\{access\.displayName\} · \{access\.customerId\}/);
         assert.doesNotMatch(source, /sk_live_|sk_test_/);

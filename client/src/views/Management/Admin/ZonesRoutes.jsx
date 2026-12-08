@@ -7,6 +7,7 @@ import { PageHeader } from 'ui-component/PageLayout';
 import StatusBadge from 'ui-component/StatusBadge';
 import { AppTable, TableActionButton, TablePrimaryText, TableToolbar } from 'utils/controls/Tables';
 import { LdButton } from 'utils/myButtons';
+import { polygonPaths } from 'services/googleMaps';
 import useInlineNavigation from 'utils/useInlineNavigation';
 import ZoneForm from './components/ZoneForm';
 import RouteForm from './components/RouteForm';
@@ -68,7 +69,10 @@ export default function ZonesRoutes() {
         {feedback && <Alert severity="success">{feedback}</Alert>}
         <ZonesCoverageMap zones={zones} />
         <AppTable ariaLabel="Service zones" rows={zones} loading={loading} error={error} onRetry={load} columns={[
-            { id: 'name', label: 'Zone', render: (item) => <TablePrimaryText primary={item.name} secondary={item.zone_code} /> }, { id: 'city', label: 'City' }, { id: 'coverage_area', label: 'Coverage Area' },
+            { id: 'name', label: 'Zone', render: (item) => <TablePrimaryText primary={item.name} secondary={item.zone_code} /> },
+            { id: 'abbreviation', label: 'Tag Abbreviation', render: (item) => item.abbreviation || 'Not set' },
+            { id: 'city', label: 'City' }, { id: 'coverage_area', label: 'Coverage Area' },
+            { id: 'boundary', label: 'Boundary', render: (item) => polygonPaths(item.boundary_geojson)[0]?.length >= 3 ? 'Mapped' : 'Not mapped' },
             { id: 'status', label: 'Status', render: (item) => <StatusBadge label={item.status} /> },
             { id: 'actions', label: 'Actions', render: (item) => <TableActionButton label={`Edit ${item.name}`} icon={<Edit />} onClick={() => open('edit-zone', { zone: item.id })} /> }
         ]} emptyTitle="No service zones" toolbar={<TableToolbar title="Zones" count={zones.length} />} />

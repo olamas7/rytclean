@@ -135,6 +135,7 @@ export const AppTable = ({
   columns,
   rows = [],
   getRowId = (row) => row.id,
+  onRowClick,
   ariaLabel,
   loading = false,
   error,
@@ -144,6 +145,7 @@ export const AppTable = ({
   emptyAction,
   toolbar,
   pagination = true,
+  serverPage,
   defaultRowsPerPage = 10,
   rowsPerPageOptions = [10, 25, 50],
   minWidth = 640,
@@ -153,16 +155,18 @@ export const AppTable = ({
   const [rowsPerPage, setRowsPerPage] = useState(defaultRowsPerPage);
   const [sort, setSort] = useState({ id: '', direction: 'asc' });
   const sortedRows = useMemo(() => {
+    if (serverPage) return rows;
     const column = columns.find((item) => item.id === sort.id);
     if (!column) return rows;
     return [...rows].sort((a, b) => {
       const result = column.compare ? column.compare(a, b) : compareValues(getValue(a, column), getValue(b, column));
       return sort.direction === 'asc' ? result : -result;
     });
-  }, [columns, rows, sort]);
+  }, [columns, rows, sort, serverPage]);
+  const activeSort = serverPage?.sort || sort;
   const lastPage = Math.max(0, Math.ceil(rows.length / rowsPerPage) - 1);
   const safePage = Math.min(page, lastPage);
-  const visibleRows = pagination ? sortedRows.slice(safePage * rowsPerPage, (safePage + 1) * rowsPerPage) : sortedRows;
+  const visibleRows = pagination && !serverPage ? sortedRows.slice(safePage * rowsPerPage, (safePage + 1) * rowsPerPage) : sortedRows;
 
   useEffect(() => setPage(0), [rows.length]);
 
@@ -200,19 +204,20 @@ export const AppTable = ({
                   key={column.id}
                   scope="col"
                   align={column.align || 'left'}
-                  sortDirection={sort.id === column.id ? sort.direction : false}
+                  sortDirection={activeSort.id === column.id ? activeSort.direction : false}
                   sx={{ width: column.width }}
                 >
-                  {column.sortable ? (
+                  {column.sortable && (!serverPage || serverPage.onSort) ? (
                     <TableSortLabel
-                      active={sort.id === column.id}
-                      direction={sort.id === column.id ? sort.direction : 'asc'}
+                      active={activeSort.id === column.id}
+                      direction={activeSort.id === column.id ? activeSort.direction : 'asc'}
                       onClick={() => {
-                        setSort({
+                        const nextSort = {
                           id: column.id,
-                          direction: sort.id === column.id && sort.direction === 'asc' ? 'desc' : 'asc'
-                        });
-                        setPage(0);
+                          direction: activeSort.id === column.id && activeSort.direction === 'asc' ? 'desc' : 'asc'
+                        };
+                        if (serverPage) serverPage.onSort(nextSort);
+                        else { setSort(nextSort); setPage(0); }
                       }}
                     >
                       {column.label}
@@ -243,7 +248,11 @@ export const AppTable = ({
               </TableRow>
             ) : (
               visibleRows.map((row) => (
-                <TableRow key={getRowId(row)} hover>
+                <TableRow key={getRowId(row)} hover sx={onRowClick ? { cursor: 'pointer' } : undefined}
+                  onClick={onRowClick ? (event) => {
+                    if (event.defaultPrevented || event.target.closest?.('a, button, input, select, textarea, label, [role="button"], [role="link"], [data-no-row-click]')) return;
+                    onRowClick(row);
+                  } : undefined}>
                   {columns.map((column) => (
                     <TableCell key={column.id} align={column.align || 'left'}>
                       {column.render ? column.render(row) : (getValue(row, column) ?? '—')}
@@ -265,14 +274,15 @@ export const AppTable = ({
       {pagination && !error && !loading && rows.length > 0 && (
         <TablePagination
           component="div"
-          count={rows.length}
-          page={safePage}
-          rowsPerPage={rowsPerPage}
+          count={serverPage?.total ?? rows.length}
+          page={serverPage?.page ?? safePage}
+          rowsPerPage={serverPage?.limit ?? rowsPerPage}
           rowsPerPageOptions={rowsPerPageOptions}
-          onPageChange={(_, nextPage) => setPage(nextPage)}
+          onPageChange={(_, nextPage) => serverPage ? serverPage.onPage(nextPage) : setPage(nextPage)}
           onRowsPerPageChange={(event) => {
-            setRowsPerPage(Number(event.target.value));
-            setPage(0);
+            const limit = Number(event.target.value);
+            if (serverPage) serverPage.onLimit(limit);
+            else { setRowsPerPage(limit); setPage(0); }
           }}
           sx={{ borderTop: '1px solid', borderColor: tableColors.border, color: tableColors.muted, '& .MuiTablePagination-toolbar': { flexWrap: 'wrap', minHeight: 48 }, '& .MuiTablePagination-selectLabel, & .MuiTablePagination-displayedRows': { fontSize: '0.6875rem' } }}
         />
@@ -296,6 +306,7 @@ AppTable.propTypes = {
   ).isRequired,
   rows: PropTypes.array.isRequired,
   getRowId: PropTypes.func,
+  onRowClick: PropTypes.func,
   ariaLabel: PropTypes.string.isRequired,
   loading: PropTypes.bool,
   error: PropTypes.string,
@@ -305,6 +316,11 @@ AppTable.propTypes = {
   emptyAction: PropTypes.node,
   toolbar: PropTypes.node,
   pagination: PropTypes.bool,
+  serverPage: PropTypes.shape({
+    total: PropTypes.number.isRequired, page: PropTypes.number.isRequired, limit: PropTypes.number.isRequired,
+    sort: PropTypes.shape({ id: PropTypes.string, direction: PropTypes.oneOf(['asc', 'desc']) }),
+    onSort: PropTypes.func, onPage: PropTypes.func.isRequired, onLimit: PropTypes.func.isRequired
+  }),
   defaultRowsPerPage: PropTypes.number,
   rowsPerPageOptions: PropTypes.arrayOf(PropTypes.number),
   minWidth: PropTypes.number,

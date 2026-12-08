@@ -70,7 +70,7 @@ MapMarker.propTypes = {
 
 // Direct Polygon/Polyline editing replaces Google's retired Drawing Library.
 // Keep the native shape alive while dragging to avoid resetting the vertex under the pointer.
-export const MapShape = ({ paths, polygon = false, editable = false, onChange, popup, color }) => {
+export const MapShape = ({ paths, polygon = false, editable = false, onChange, onVertexSelect, popup, color }) => {
     const map = useGoogleMap();
     const shapeRef = useRef(null);
     const syncRef = useRef(null);
@@ -78,6 +78,8 @@ export const MapShape = ({ paths, polygon = false, editable = false, onChange, p
     callback.current = onChange;
     const popupRef = useRef(popup);
     popupRef.current = popup;
+    const selectVertex = useRef(onVertexSelect);
+    selectVertex.current = onVertexSelect;
     const pathsKey = JSON.stringify(paths);
 
     useEffect(() => {
@@ -106,6 +108,10 @@ export const MapShape = ({ paths, polygon = false, editable = false, onChange, p
             bindPaths();
         };
         const click = shape.addListener('click', (event) => {
+            if (editable && Number.isInteger(event.vertex) && selectVertex.current) {
+                event.stop?.();
+                selectVertex.current(event.path ?? 0, event.vertex);
+            }
             if (!popupRef.current || !event.latLng) return;
             info.setContent(popupContent(popupRef.current));
             info.setPosition(event.latLng);
@@ -121,4 +127,4 @@ export const MapShape = ({ paths, polygon = false, editable = false, onChange, p
     return null;
 };
 
-MapShape.propTypes = { paths: PropTypes.array.isRequired, polygon: PropTypes.bool, editable: PropTypes.bool, onChange: PropTypes.func, popup: PropTypes.string, color: PropTypes.string };
+MapShape.propTypes = { paths: PropTypes.array.isRequired, polygon: PropTypes.bool, editable: PropTypes.bool, onChange: PropTypes.func, onVertexSelect: PropTypes.func, popup: PropTypes.string, color: PropTypes.string };

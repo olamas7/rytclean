@@ -6,6 +6,10 @@ export const getBillingInvoices = async () => (await Axios.get(`${root}/invoices
 export const getBillingPayments = async () => (await Axios.get(`${root}/payments`, config())).data;
 export const getGatewayPayments = async () => (await Axios.get(`${root}/gateway-payments`, config())).data;
 export const verifyGatewayPayment = async (id) => (await Axios.post(`${root}/gateway-payments/${encodeURIComponent(id)}/verify`, {}, config())).data;
+export const getPaymentCorrections = async () => (await Axios.get(`${root}/payment-corrections`, config())).data;
+export const getPaymentCorrectionContext = async (id) => (await Axios.get(`${root}/gateway-payments/${encodeURIComponent(id)}/correction`, config())).data;
+export const requestPaymentCorrection = async (id, details) => (await Axios.post(`${root}/gateway-payments/${encodeURIComponent(id)}/correction`, details, config())).data;
+export const reviewPaymentCorrection = async (id, details) => (await Axios.post(`${root}/payment-corrections/${encodeURIComponent(id)}/review`, details, config())).data;
 export const getCustomerAccount = async (id) => (await Axios.get(`${root}/customers/${encodeURIComponent(id)}/account`, config())).data;
 export const activateCustomerBilling = async (id, serviceStart) => (await Axios.post(`${root}/customers/${encodeURIComponent(id)}/activate`, { serviceStart }, config())).data;
 export const postAccountEntry = async (id, payload) => (await Axios.post(`${root}/customers/${encodeURIComponent(id)}/entries`, payload, config())).data;

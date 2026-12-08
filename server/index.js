@@ -30,11 +30,13 @@ apiRoutes.use('/billing', verifyJWT, billing);
 apiRoutes.use('/sms', verifyJWT, require('./Routes/smsNotifications'));
 apiRoutes.use('/fleet', verifyJWT, require('./Routes/fleet'));
 apiRoutes.use('/customer-payments', require('./Routes/customerPayments'));
+apiRoutes.use('/customer-portal', require('./Routes/customerPortal'));
 
 app.use("/api", apiRoutes);
 startBillingScheduler();
 startSmsScheduler();
 require('./services/customerPayments').startPaymentScheduler();
+require('./services/customerPhotoUploads').startCustomerPhotoCleanup();
 
 server.listen(3101, () => {
   console.log("Server is Online on port 3101");

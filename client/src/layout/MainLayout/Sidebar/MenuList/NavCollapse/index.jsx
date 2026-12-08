@@ -67,7 +67,8 @@ const NavCollapse = ({ menu, level }) => {
   }, [pathname, menu.children]);
 
   // menu collapse & item
-  const menus = menu.children?.map((item) => {
+  const role = localStorage.getItem('admin_role');
+  const menus = menu.children?.filter((item) => !item.roles || item.roles.includes(role)).map((item) => {
     switch (item.type) {
       case 'collapse':
         return <NavCollapse key={item.id} menu={item} level={level + 1} />;

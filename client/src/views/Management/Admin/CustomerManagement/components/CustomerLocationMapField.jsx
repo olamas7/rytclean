@@ -8,14 +8,14 @@ import PlaceSearch from 'ui-component/maps/PlaceSearch';
 import { DEFAULT_MAP_CENTER, toMapPoint } from 'services/googleMaps';
 import { LdButton } from 'utils/myButtons';
 
-const CustomerLocationMapField = ({ value, onChange, onLocatingChange }) => {
+const CustomerLocationMapField = ({ value, onChange, onLocatingChange, onDeviceLocation }) => {
     const position = toMapPoint(value?.latitude, value?.longitude);
     const [locating, setLocating] = useState(false);
     const [locationError, setLocationError] = useState('');
     const [gpsFix, setGpsFix] = useState(null);
     const mounted = useRef(true);
-    const current = useRef({ onChange, onLocatingChange });
-    current.current = { onChange, onLocatingChange };
+    const current = useRef({ onChange, onLocatingChange, onDeviceLocation });
+    current.current = { onChange, onLocatingChange, onDeviceLocation };
     const geoVersion = useRef(0);
     useEffect(() => {
         mounted.current = true;
@@ -49,6 +49,9 @@ const CustomerLocationMapField = ({ value, onChange, onLocatingChange }) => {
             const longitude = Number(point.lng.toFixed(7));
             setGpsFix({ latitude, longitude, accuracy: Number.isFinite(result.coords.accuracy) ? Math.max(1, Math.round(result.coords.accuracy)) : null });
             current.current.onChange({ latitude, longitude, locationAddress: '' });
+            if (Number.isFinite(result.coords.accuracy)) current.current.onDeviceLocation?.({
+                latitude, longitude, accuracy: result.coords.accuracy, capturedMs: Math.round(result.timestamp)
+            });
             setLocating(false);
         }, (error) => {
             if (!mounted.current || version !== geoVersion.current) return;
@@ -90,6 +93,7 @@ const CustomerLocationMapField = ({ value, onChange, onLocatingChange }) => {
 CustomerLocationMapField.propTypes = {
     value: PropTypes.shape({ latitude: PropTypes.oneOfType([PropTypes.number, PropTypes.string]), longitude: PropTypes.oneOfType([PropTypes.number, PropTypes.string]), locationAddress: PropTypes.string }),
     onChange: PropTypes.func.isRequired,
-    onLocatingChange: PropTypes.func
+    onLocatingChange: PropTypes.func,
+    onDeviceLocation: PropTypes.func
 };
 export default CustomerLocationMapField;

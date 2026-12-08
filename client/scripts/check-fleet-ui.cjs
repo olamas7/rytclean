@@ -17,6 +17,7 @@ async function main() {
       export { default as FuelForm } from './src/views/Management/Accountant/FuelIssueForm';
       export { fuelTotalCents } from './src/utils/fuelAmounts';
       export { appMenuGroups } from './src/menu-items/admin';
+      export { workspaceMenus } from './src/constants/workspaceMenus';
       export { default as Complaints } from './src/views/Management/Admin/ComplaintsOverview';
       export { default as Form } from './src/views/Management/Fleet/FleetForm';
       export { default as Map } from './src/views/Management/Fleet/FleetMap';
@@ -64,7 +65,8 @@ async function main() {
     assert.equal(ui.fuelTotalCents('-1', '10'), null);
     const management = ui.appMenuGroups.find((group) => group.id === 'management-portal-group');
     assert.equal(management.children.some((item) => item.id === 'management-supervisor'), false);
-    assert.ok(management.children.find((item) => item.id === 'management-driver').children.some((item) => item.id === 'driver-monitoring'));
+    assert.equal(management.children.find((item) => item.id === 'management-driver').title, 'Supervisor / Driver');
+    assert.ok(ui.workspaceMenus.find(({ key }) => key === 'driver').cards.some((item) => item.id === 'driver-monitoring'));
     const assignmentForm = render(ui.Form, '/drivers', { view: 'assignment', params: new URLSearchParams(), options: { vehicles: [], drivers: [], routes: [], routeStops: [] }, onSave() {}, onCancel() {}, saving: false });
     assert.doesNotMatch(assignmentForm, /Assigned Supervisor/);
     role = 'Admin';

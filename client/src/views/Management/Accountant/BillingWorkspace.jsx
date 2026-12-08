@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { AccountBalanceWallet, Print, ReceiptLong, Refresh } from '@mui/icons-material';
-import { Alert, Box, Grid, Paper, Stack, Tab, Tabs, Typography } from '@mui/material';
-import { generateDueBills, getBillingAccounts, getBillingInvoices, getBillingPayments, getGatewayPayments, verifyGatewayPayment } from 'services/api/billingService';
+import { Alert, Box, Grid, Paper, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
+import { generateDueBills, getBillingAccounts, getBillingInvoices, getBillingPayments, getGatewayPayments, getPaymentCorrections,
+    requestPaymentCorrection, reviewPaymentCorrection, verifyGatewayPayment } from 'services/api/billingService';
 import { PageHeader } from 'ui-component/PageLayout';
 import StatusBadge from 'ui-component/StatusBadge';
 import { AppTable, TableActionButton, TableFilter, TablePrimaryText, TableToolbar } from 'utils/controls/Tables';
@@ -11,17 +12,26 @@ import { formatCurrency, formatDate } from 'utils/formatters';
 import { LdButton } from 'utils/myButtons';
 import useInlineNavigation from 'utils/useInlineNavigation';
 import CustomerAccount from './CustomerAccount';
+import PaymentCorrectionForm from './PaymentCorrectionForm';
 import { paymentMethods, paymentMethodLabel, paymentSourceLabel } from 'utils/paymentMethods';
 import { printPaymentReceipt, printSubscriptionBill } from 'utils/accountPrinting';
 
 const money = (cents) => formatCurrency(Number(cents) / 100);
-const sections = { account: { label: 'Customer Account' } };
+const sections = { account: { label: 'Customer Account' }, correction: { label: 'Correct Customer on Payment' } };
+const correctable = (row) => row.status === 'success' && row.environment === 'live' && row.receipt && !row.reversed && !row.correctionStatus;
 const BillingWorkspace = ({ initialTab = 'accounts' }) => {
     const [tab, setTab] = useState(initialTab);
     const [accounts, setAccounts] = useState([]);
     const [invoices, setInvoices] = useState([]);
     const [payments, setPayments] = useState([]);
     const [gateway, setGateway] = useState([]);
+    const [corrections, setCorrections] = useState([]);
+    const [canReviewCorrections, setCanReviewCorrections] = useState(false);
+    const [review, setReview] = useState(null);
+    const [reason, setReason] = useState('');
+    const [savingCorrection, setSavingCorrection] = useState('');
+    const [correctionError, setCorrectionError] = useState('');
+    const correctionLock = useRef(false);
     const [paymentSource, setPaymentSource] = useState('all');
     const [paymentMethod, setPaymentMethod] = useState('all');
     const [verifying, setVerifying] = useState(null);
@@ -31,7 +41,7 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
     const [feedback, setFeedback] = useState('');
     const [query, setQuery] = useState('');
     const [filter, setFilter] = useState('all');
-    const inline = useInlineNavigation({ sections, rootLabel: 'Client Billing', contextKeys: ['customer'] });
+    const inline = useInlineNavigation({ sections, rootLabel: 'Client Billing', contextKeys: ['customer', 'payment'], blocked: Boolean(savingCorrection) });
     const selected = inline.view === 'account' ? inline.params.get('customer') : null;
     const [confirmRun, setConfirmRun] = useState(false);
     const [running, setRunning] = useState(false);
@@ -41,11 +51,12 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
     const load = useCallback(async () => {
         setLoading(true); setError('');
         try {
-            const responses = await Promise.all([getBillingAccounts(), getBillingInvoices(), getBillingPayments(), getGatewayPayments()]);
+            const responses = await Promise.all([getBillingAccounts(), getBillingInvoices(), getBillingPayments(), getGatewayPayments(), getPaymentCorrections()]);
             const failed = responses.find((response) => response.code !== 1);
             if (failed) throw new Error(failed.message || 'Unable to load billing records.');
             setAccounts(responses[0].data); setInvoices(responses[1].data); setPayments(responses[2].data);
             setGateway(responses[3].data);
+            setCorrections(responses[4].data); setCanReviewCorrections(responses[4].canReview);
         } catch (err) { setError(err.response?.data?.message || err.message); }
         finally { setLoading(false); }
     }, []);
@@ -70,7 +81,34 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
         catch (err) { setError(err.response?.data?.message || err.message); }
         finally { verifyLock.current = false; setVerifying(null); }
     };
+    const changeTab = (value) => { setTab(value); setQuery(''); setFilter('all'); };
+    const submitCorrection = async (operation, work) => {
+        if (correctionLock.current) return;
+        correctionLock.current = true; setSavingCorrection(operation); setCorrectionError('');
+        try {
+            const response = await work();
+            if (response.code !== 1) throw new Error(response.message);
+            setFeedback(response.message);
+            if (operation === 'request') { changeTab('corrections'); inline.close(); }
+            else setReview(null);
+            await load();
+        } catch (err) { setCorrectionError(err.response?.data?.message || err.message); }
+        finally { correctionLock.current = false; setSavingCorrection(''); }
+    };
     if (selected) return <CustomerAccount key={selected} customerId={selected} onBack={() => { inline.back(); load(); }} backLabel={tab === 'payments' ? 'Payments' : tab === 'invoices' ? 'Bills' : 'Client Billing'} />;
+    if (inline.view === 'correction') {
+        const paymentId = inline.params.get('payment');
+        const payment = gateway.find((row) => String(row.id) === paymentId);
+        return <Box sx={{ p: { xs: 1, md: 2 } }}>
+            <PageHeader title="Correct Customer on Payment" description="Record the phone confirmation before sending this request for approval." inlineNavigation={inline.navigation} />
+            {loading ? <Typography role="status">Loading payment details…</Typography> : error ? <Alert severity="error" action={<LdButton onClick={load}>Retry</LdButton>}>{error}</Alert>
+                : !payment || !correctable(payment) ? <Alert severity="warning">This payment is not available for correction. Return to Paystack Transactions to check its status.</Alert>
+                    : <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 }, maxWidth: 760 }}>
+                        <PaymentCorrectionForm key={paymentId} payment={payment} accounts={accounts} onCancel={inline.back}
+                            saving={savingCorrection === 'request'} error={correctionError} onSave={(details) => submitCorrection('request', () => requestPaymentCorrection(paymentId, details))} />
+                    </Paper>}
+        </Box>;
+    }
 
     const accountColumns = [
         { id: 'fullName', label: 'Customer', sortable: true, render: (row) => <TablePrimaryText fontSize={14} primary={row.fullName} secondary={row.id} /> },
@@ -94,7 +132,7 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
         { id: 'date', label: 'Date', sortable: true, render: (row) => formatDate(row.date) },
         { id: 'amountCents', label: 'Amount', align: 'right', sortable: true, render: (row) => money(row.amountCents) },
         { id: 'method', label: 'Method / Reference', render: (row) => <TablePrimaryText fontSize={14} primary={paymentMethodLabel(row.method)} secondary={row.reference} /> },
-        { id: 'source', label: 'Paid Via / Recorded By', render: paymentSourceLabel },
+        { id: 'source', label: 'Paid Via / Recorded By', render: (row) => row.reassignedCredit ? 'Paystack · Reassigned credit' : paymentSourceLabel(row) },
         { id: 'status', label: 'Status', render: (row) => <StatusBadge label={row.status} /> },
         { id: 'actions', label: 'Actions', align: 'right', render: (row) => <Stack direction="row" spacing={1}><TableActionButton label={`Print receipt ${row.receipt}`} icon={<Print />} onClick={() => print(() => printPaymentReceipt({ id: row.customerId, fullName: row.fullName }, { ...row, creditCents: row.amountCents }))} /><TableActionButton label={`Open account for ${row.fullName}`} icon={<AccountBalanceWallet />} onClick={() => openAccount(row.customerId)} /></Stack> }
     ];
@@ -104,18 +142,38 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
         { id: 'amountCents', label: 'Amount', render: (row) => money(row.amountCents) },
         { id: 'environment', label: 'Mode / Network', render: (row) => <TablePrimaryText primary={row.environment === 'test' ? 'TEST — no ledger credit' : 'Live'} secondary={row.provider} /> },
         { id: 'status', label: 'Gateway Status', render: (row) => <StatusBadge label={row.status} /> },
-        { id: 'receipt', label: 'Ledger Receipt', render: (row) => row.receipt ? `${row.receipt}${row.reversed ? ' · reversed' : ''}` : row.status === 'success' && row.environment === 'test' ? 'Test confirmation only' : 'Not posted' },
-        { id: 'actions', label: 'Actions', render: (row) => <Stack direction="row" spacing={1}><TableActionButton label={`Open account for ${row.fullName}`} icon={<AccountBalanceWallet />} onClick={() => openAccount(row.customerId)} />{row.status !== 'success' && <LdButton variant="outlined" loading={verifying === row.id} disabled={Boolean(verifying) && verifying !== row.id} onClick={() => verify(row.id)}>Verify</LdButton>}</Stack> }
+        { id: 'receipt', label: 'Ledger Receipt', render: (row) => row.receipt ? `${row.receipt}${row.correctionStatus === 'approved' ? ' · credit moved' : row.reversed ? ' · reversed' : row.correctionStatus === 'pending' ? ' · awaiting correction approval' : ''}` : row.status === 'success' && row.environment === 'test' ? 'Test confirmation only' : 'Not posted' },
+        { id: 'actions', label: 'Actions', render: (row) => <Stack direction="row" spacing={1}>
+            <TableActionButton label={`Open account for ${row.fullName}`} icon={<AccountBalanceWallet />} onClick={() => openAccount(row.customerId)} />
+            {row.status !== 'success' && <LdButton variant="outlined" loading={verifying === row.id} disabled={Boolean(verifying) && verifying !== row.id} onClick={() => verify(row.id)}>Verify</LdButton>}
+            {correctable(row) && <LdButton variant="outlined" onClick={() => { setCorrectionError(''); inline.open('correction', { payment: row.id }); }}>Correct Customer</LdButton>}
+        </Stack> }
+    ];
+    const correctionColumns = [
+        { id: 'reference', label: 'Payment / Receipt', render: (row) => <TablePrimaryText primary={row.reference} secondary={`RCPT-${row.originalLedgerId} · ${money(row.amountCents)}`} /> },
+        { id: 'sourceName', label: 'Originally Credited To', render: (row) => <TablePrimaryText primary={row.sourceName} secondary={row.sourceCode} /> },
+        { id: 'destinationName', label: 'Intended Customer', render: (row) => <TablePrimaryText primary={row.destinationName} secondary={row.destinationCode} /> },
+        { id: 'requestedOn', label: 'Requested', sortable: true, render: (row) => <TablePrimaryText primary={row.requestedBy || 'Former staff member'} secondary={formatDate(row.requestedOn)} /> },
+        { id: 'confirmationNote', label: 'Phone Confirmation', render: (row) => <Box sx={{ maxWidth: 320, overflowWrap: 'anywhere' }}>{row.confirmationNote}</Box> },
+        { id: 'status', label: 'Status', render: (row) => <Stack spacing={0.5} alignItems="flex-start">
+            <StatusBadge label={row.status} />
+            {row.reviewedOn && <Typography variant="caption">{row.reviewedBy || 'Former staff member'} · {formatDate(row.reviewedOn)}</Typography>}
+            {row.replacementId && <Typography variant="caption">New receipt: RCPT-{row.replacementId}</Typography>}
+            {row.rejectionReason && <Typography variant="caption" sx={{ maxWidth: 320, overflowWrap: 'anywhere' }}>{row.rejectionReason}</Typography>}
+        </Stack> },
+        { id: 'actions', label: 'Actions', render: (row) => row.status === 'pending' && (canReviewCorrections
+            ? <LdButton variant="outlined" onClick={() => { setCorrectionError(''); setReason(''); setReview(row); }}>Review</LdButton>
+            : <Typography variant="caption">Accountant or Manager approval required</Typography>) }
     ];
     const options = tab === 'accounts'
         ? [{ value: 'owing', label: 'Owing' }, { value: 'credit', label: 'In credit' }, { value: 'settled', label: 'Settled' }, { value: 'needs_review', label: 'Needs billing review' }]
-        : (tab === 'invoices' ? ['unpaid', 'partially paid', 'overdue', 'paid', 'voided'] : tab === 'gateway' ? ['created', 'pending', 'send_otp', 'unknown', 'review', 'success', 'failed'] : ['paid', 'reversed']).map((value) => ({ value, label: value.replace(/^./, (character) => character.toUpperCase()) }));
-    const source = tab === 'accounts' ? accounts : tab === 'invoices' ? invoices : tab === 'gateway' ? gateway : payments;
+        : (tab === 'invoices' ? ['unpaid', 'partially paid', 'overdue', 'paid', 'voided'] : tab === 'gateway' ? ['created', 'pending', 'send_otp', 'unknown', 'review', 'success', 'failed'] : tab === 'corrections' ? ['pending', 'approved', 'rejected'] : ['paid', 'reversed']).map((value) => ({ value, label: value.replace(/^./, (character) => character.toUpperCase()) }));
+    const source = { accounts, invoices, gateway, payments, corrections }[tab];
     const rows = source.filter((row) => {
         const search = query.trim().toLowerCase();
         const match = tab === 'accounts' ? filter === 'all' || (filter === 'owing' && row.balanceCents > 0) || (filter === 'credit' && row.balanceCents < 0) || (filter === 'settled' && row.balanceCents === 0) || (filter === 'needs_review' && row.billingStatus === 'needs_review') : filter === 'all' || row.status === filter;
         const methodMatch = tab !== 'payments' || (paymentSource === 'all' || row.source === paymentSource) && (paymentMethod === 'all' || row.method === paymentMethod);
-        return match && methodMatch && (!search || [row.id, row.customerId, row.fullName, row.phone, row.reference, row.receipt, row.collectorName].some((value) => String(value || '').toLowerCase().includes(search)));
+        return match && methodMatch && (!search || [row.id, row.customerId, row.fullName, row.phone, row.reference, row.receipt, row.collectorName, row.sourceCode, row.sourceName, row.destinationCode, row.destinationName].some((value) => String(value || '').toLowerCase().includes(search)));
     });
     return <Box sx={{ p: { xs: 1, md: 2 } }}>
         <PageHeader title="Client Billing" description="Monthly subscription accounts and debit/credit balances." actions={<>
@@ -130,10 +188,24 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
             ['Client Credit', accounts.reduce((sum, row) => sum + Math.max(0, -row.balanceCents), 0)],
             ['Overdue', accounts.reduce((sum, row) => sum + row.overdueCents, 0)]
         ].map(([label, value]) => <Grid item xs={12} md={4} key={label}><Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}><Typography variant="body2" color="text.secondary">{label}</Typography><Typography variant="h3" sx={{ mt: 0.75 }}>{money(value)}</Typography></Paper></Grid>)}</Grid>}
-        <Tabs value={tab} onChange={(_, value) => { setTab(value); setQuery(''); setFilter('all'); }} aria-label="Billing sections" variant="scrollable" scrollButtons="auto" sx={{ mb: 2 }}><Tab value="accounts" label="Client Accounts" /><Tab value="invoices" label="Bills" /><Tab value="payments" label="Payments / Receipts" /><Tab value="gateway" label="Paystack Transactions" /></Tabs>
-        <AppTable key={tab} ariaLabel={`Billing ${tab}`} columns={tab === 'accounts' ? accountColumns : tab === 'invoices' ? invoiceColumns : tab === 'gateway' ? gatewayColumns : paymentColumns} rows={rows} loading={loading} error={error} onRetry={load} fontSize={14} minWidth={950} emptyTitle="No matching records" emptyDescription="Review account activation or change the filters."
-            toolbar={<TableToolbar title={tab === 'accounts' ? 'Client Accounts' : tab === 'invoices' ? 'Subscription Bills' : tab === 'gateway' ? 'All Paystack Attempts' : 'Payments'} count={loading ? undefined : rows.length} searchValue={query} onSearchChange={setQuery} searchLabel="Search customer, collector or reference"
+        <Tabs value={tab} onChange={(_, value) => changeTab(value)} aria-label="Billing sections" variant="scrollable" scrollButtons="auto" sx={{ mb: 2 }}><Tab value="accounts" label="Client Accounts" /><Tab value="invoices" label="Bills" /><Tab value="payments" label="Payments / Receipts" /><Tab value="gateway" label="Paystack Transactions" /><Tab value="corrections" label="Payment Corrections" /></Tabs>
+        <AppTable key={tab} ariaLabel={`Billing ${tab}`} columns={{ accounts: accountColumns, invoices: invoiceColumns, gateway: gatewayColumns, payments: paymentColumns, corrections: correctionColumns }[tab]} rows={rows} loading={loading} error={error} onRetry={load} fontSize={14} minWidth={950} emptyTitle="No matching records" emptyDescription={tab === 'corrections' ? 'Start a request from an eligible payment in Paystack Transactions, or change the filters.' : 'Change the filters or check the billing records.'}
+            toolbar={<TableToolbar title={{ accounts: 'Client Accounts', invoices: 'Subscription Bills', gateway: 'All Paystack Attempts', payments: 'Payments', corrections: 'Payment Corrections' }[tab]} count={loading ? undefined : rows.length} searchValue={query} onSearchChange={setQuery} searchLabel="Search customer, collector or reference"
                 filters={<><TableFilter label="Status" allLabel="All statuses" value={filter} onChange={setFilter} options={options} />{tab === 'payments' && <><TableFilter label="Source" value={paymentSource} onChange={setPaymentSource} options={[{ value: 'staff', label: 'Staff-recorded' }, { value: 'paystack', label: 'Client Paystack' }]} /><TableFilter label="Method" value={paymentMethod} onChange={setPaymentMethod} options={[...paymentMethods, { value: 'paystack', label: 'Paystack (Online)' }]} /></>}</>} actions={<LdButton variant="text" onClick={() => { setQuery(''); setFilter('all'); setPaymentSource('all'); setPaymentMethod('all'); }}>Reset</LdButton>} />} />
+        <MediumDialog open={Boolean(review)} onClose={() => { if (!correctionLock.current) setReview(null); }} title="Review Payment Correction">
+            {review && <Stack spacing={2} sx={{ p: 2 }}>
+                {correctionError && <Alert severity="error">{correctionError}</Alert>}
+                <Typography>Move {money(review.amountCents)} from <strong>{review.sourceName}</strong> ({review.sourceCode}) to <strong>{review.destinationName}</strong> ({review.destinationCode})?</Typography>
+                <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>Phone confirmation: {review.confirmationNote}</Typography>
+                <Alert severity="warning">Approval updates both accounts and their invoice balances. It does not refund or charge the payer.</Alert>
+                <TextField label="Rejection reason (required to reject)" value={reason} onChange={(event) => setReason(event.target.value)} inputProps={{ maxLength: 500 }} multiline disabled={Boolean(savingCorrection)} />
+                <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', rowGap: 1 }} justifyContent="flex-end">
+                    <LdButton variant="outlined" disabled={Boolean(savingCorrection)} onClick={() => setReview(null)}>Cancel</LdButton>
+                    <LdButton variant="outlined" loading={savingCorrection === 'reject'} disabled={savingCorrection === 'approve' || !reason.trim()} onClick={() => submitCorrection('reject', () => reviewPaymentCorrection(review.id, { decision: 'reject', reason }))}>Reject</LdButton>
+                    <LdButton loading={savingCorrection === 'approve'} disabled={savingCorrection === 'reject' || Boolean(reason.trim())} onClick={() => submitCorrection('approve', () => reviewPaymentCorrection(review.id, { decision: 'approve' }))}>Approve &amp; Move Credit</LdButton>
+                </Stack>
+            </Stack>}
+        </MediumDialog>
         <MediumDialog open={confirmRun} onClose={() => { if (!lock.current) setConfirmRun(false); }} title="Generate Due Bills">
             <Stack spacing={2} sx={{ p: 2 }}>
                 {runError && <Alert severity="error">{runError}</Alert>}

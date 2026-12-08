@@ -160,4 +160,11 @@ function startSmsScheduler() {
   timer.unref();
   return timer;
 }
-module.exports = { configuration, providerConfiguration, enqueue, processQueue, testSend, startSmsScheduler, amountText };
+// Authentication codes are sent deliberately, independent of automation, and
+// never written into the readable campaign/history outbox.
+async function sendPrivateCode(destination, message) {
+  const settings = providerConfiguration();
+  if (!settings.credentialsConfigured || !settings.sender) throw new Error('SMS verification is not configured.');
+  return transport(phone(destination), message, settings.sender);
+}
+module.exports = { configuration, providerConfiguration, enqueue, processQueue, testSend, startSmsScheduler, amountText, sendPrivateCode };

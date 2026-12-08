@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import PropTypes from 'prop-types';
 import { useController, Controller } from 'react-hook-form';
 import {
   Autocomplete,
@@ -155,7 +156,7 @@ const RHFAutocompleteMultiple = ({ name, control, label, options, rules = {}, de
   );
 };
 
-const RHFDatePicker = ({ name, control, label, rules = {}, ...props }) => {
+const RHFDatePicker = ({ name, control, label, rules = {}, onDateChange, slotProps, ...props }) => {
   const {
     field: { onChange, value, onBlur },
     fieldState: { error }
@@ -167,7 +168,10 @@ const RHFDatePicker = ({ name, control, label, rules = {}, ...props }) => {
   });
 
   const handleChange = (date) => {
-    onChange(date ? dayjs(date).format('YYYY-MM-DD') : '');
+    if (date && !dayjs(date).isValid()) return;
+    const value = date ? dayjs(date).format('YYYY-MM-DD') : '';
+    onChange(value);
+    onDateChange?.(value);
   };
 
   return (
@@ -180,19 +184,30 @@ const RHFDatePicker = ({ name, control, label, rules = {}, ...props }) => {
           onChange={handleChange}
           onBlur={onBlur}
           slotProps={{
+            ...slotProps,
             textField: {
               variant: 'outlined',
               margin: 'normal',
               size: 'small',
               error: !!error,
               helperText: error ? error.message : '',
-              fullWidth: true
+              fullWidth: true,
+              ...slotProps?.textField
             }
           }}
         />
       </LocalizationProvider>
     </Grid>
   );
+};
+
+RHFDatePicker.propTypes = {
+  name: PropTypes.string.isRequired,
+  control: PropTypes.object.isRequired,
+  label: PropTypes.node,
+  rules: PropTypes.object,
+  onDateChange: PropTypes.func,
+  slotProps: PropTypes.shape({ textField: PropTypes.object })
 };
 
 const RHFDateTimePicker = ({ name, control, label, rules = {}, ...props }) => {

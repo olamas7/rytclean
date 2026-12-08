@@ -22,6 +22,7 @@ const moneyCents = (value) => {
   return cents;
 };
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+const { STANDARD_PLAN_CODE } = require('../utils/standardBins');
 const audit = (connection, actor, action, details) => connection.query('INSERT INTO activity_logs (user_id, action, details) VALUES (?, ?, ?)', [actor || null, action, JSON.stringify(details)]);
 
 async function lockCustomer(connection, code) {
@@ -31,10 +32,24 @@ async function lockCustomer(connection, code) {
 }
 
 async function planAt(connection, customerId, date) {
-  const [rows] = await connection.query(`SELECT p.* FROM customer_plan_history h JOIN plans p ON p.id = h.plan_id
+  const [rows] = await connection.query(`SELECT p.*, h.id AS history_id FROM customer_plan_history h JOIN plans p ON p.id = h.plan_id
     WHERE h.customer_id = ? AND h.effective_from <= ? ORDER BY h.effective_from DESC LIMIT 1`, [customerId, date]);
   if (!rows.length) throw fail('The customer’s plan history needs review before billing.');
   return rows[0];
+}
+
+async function customRateAt(connection, plan, date) {
+  if (!plan.history_id) return null;
+  const [rows] = await connection.query(`SELECT amount_cents FROM customer_plan_rates
+    WHERE history_id = ? AND plan_id = ? AND effective_from <= ? ORDER BY effective_from DESC LIMIT 1`, [plan.history_id, plan.id, date]);
+  return rows[0]?.amount_cents == null ? null : Number(rows[0].amount_cents);
+}
+
+async function saveCustomerRate(connection, customer, plan, amount, effective, actor) {
+  await connection.query(`INSERT INTO customer_plan_rates (history_id, plan_id, effective_from, amount_cents, updated_by_user_id)
+    VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE amount_cents = VALUES(amount_cents), updated_by_user_id = VALUES(updated_by_user_id)`,
+  [plan.history_id, plan.id, effective, amount, actor || null]);
+  await audit(connection, actor, 'SET_CUSTOMER_PLAN_RATE', { customer: customer.customer_code, plan: plan.plan_code, amountCents: amount, effectiveFrom: effective });
 }
 
 async function snapshotCycle(connection, subscription) {
@@ -43,21 +58,36 @@ async function snapshotCycle(connection, subscription) {
   const rateDate = period < serviceStart ? serviceStart : period;
   const plan = await planAt(connection, subscription.customer_id, rateDate);
   if (plan.billing_cycle !== 'monthly') throw fail('Quarterly/yearly billing is on hold until its cycle rules are agreed.');
-  let price;
-  try { price = await resolvePlanPrice(connection, plan.id, rateDate); }
-  catch (error) { if (error.message.startsWith('No recorded plan price')) throw fail(error.message); throw error; }
-  const cents = moneyCents(price.amount);
-  await connection.query(`UPDATE billing_subscriptions SET cycle_plan_id = ?, cycle_plan_code = ?, cycle_plan_name = ?, cycle_amount_cents = ?, cycle_grace_days = ? WHERE customer_id = ?`, [plan.id, plan.plan_code, plan.name, cents, plan.grace_days, subscription.customer_id]);
-  Object.assign(subscription, { cycle_plan_id: plan.id, cycle_plan_code: plan.plan_code, cycle_plan_name: plan.name, cycle_amount_cents: cents, cycle_grace_days: plan.grace_days });
+  let cents = await customRateAt(connection, plan, rateDate);
+  if (cents === null && plan.plan_code === STANDARD_PLAN_CODE) throw fail('Set the customer’s agreed monthly amount before billing.');
+  if (cents === null) {
+    try { cents = moneyCents((await resolvePlanPrice(connection, plan.id, rateDate)).amount); }
+    catch (error) { if (error.message.startsWith('No recorded plan price')) throw fail(error.message); throw error; }
+  }
+  let graceDays = plan.grace_days;
+  if (plan.plan_code === STANDARD_PLAN_CODE) {
+    const [[terms]] = await connection.query('SELECT service_grace_days FROM customers WHERE id = ?', [subscription.customer_id]);
+    graceDays = terms?.service_grace_days ?? graceDays;
+  }
+  await connection.query(`UPDATE billing_subscriptions SET cycle_plan_id = ?, cycle_plan_code = ?, cycle_plan_name = ?, cycle_amount_cents = ?, cycle_grace_days = ? WHERE customer_id = ?`, [plan.id, plan.plan_code, plan.name, cents, graceDays, subscription.customer_id]);
+  Object.assign(subscription, { cycle_plan_id: plan.id, cycle_plan_code: plan.plan_code, cycle_plan_name: plan.name, cycle_amount_cents: cents, cycle_grace_days: graceDays });
 }
 
-async function enrolCustomer(connection, customer, actor) {
+async function enrolCustomer(connection, customer, actor, customAmount = null) {
   const [plans] = await connection.query('SELECT * FROM plans WHERE plan_code = ?', [customer.plan_code]);
   const plan = plans[0];
+  if (plan?.plan_code === STANDARD_PLAN_CODE && customAmount === null) throw fail('The Standard Plan requires an agreed monthly amount.');
   await connection.query('INSERT INTO billing_subscriptions (customer_id) VALUES (?)', [customer.id]);
   if (!plan) return;
   const joined = dateText(customer.joined_date || customer.created_at);
-  await connection.query('INSERT INTO customer_plan_history (customer_id, plan_id, effective_from, created_by_user_id) VALUES (?, ?, ?, ?)', [customer.id, plan.id, joined >= today() ? joined : today(), actor || null]);
+  const effective = joined >= today() ? joined : today();
+  const [history] = await connection.query('INSERT INTO customer_plan_history (customer_id, plan_id, effective_from, created_by_user_id) VALUES (?, ?, ?, ?)', [customer.id, plan.id, effective, actor || null]);
+  if (customAmount !== null) {
+    if (plan.billing_cycle !== 'monthly') throw fail('Customer-specific rates are supported for monthly plans only.');
+    await saveCustomerRate(connection, customer, { ...plan, history_id: history.insertId }, customAmount, effective, actor);
+  }
+  // Enumeration only records terms; a manager explicitly activates Standard billing later.
+  if (plan.plan_code === STANDARD_PLAN_CODE) return;
   if (customer.status !== 'active' || plan.billing_cycle !== 'monthly' || joined < today()) return;
   const [settings] = await connection.query('SELECT first_month_policy FROM billing_settings WHERE id = 1');
   const sub = { customer_id: customer.id, service_start: joined, next_cycle_start: monthStart(joined), first_month_policy: settings[0].first_month_policy };
@@ -67,6 +97,7 @@ async function enrolCustomer(connection, customer, actor) {
 }
 
 async function schedulePlan(connection, customer, planCode, actor) {
+  if (String(planCode).toUpperCase() === STANDARD_PLAN_CODE) throw fail('Set up Standard billing terms in Customer Management.');
   const [plans] = await connection.query("SELECT * FROM plans WHERE plan_code = ? AND (status = 'active' OR plan_code = ?)", [planCode, customer.plan_code]);
   if (!plans.length) throw fail('Select an active plan.');
   const [subscriptions] = await connection.query('SELECT status FROM billing_subscriptions WHERE customer_id = ?', [customer.id]);
@@ -82,6 +113,8 @@ async function schedulePlan(connection, customer, planCode, actor) {
   const [current] = await connection.query(`SELECT p.* FROM customer_plan_history h JOIN plans p ON p.id = h.plan_id WHERE h.customer_id = ? AND h.effective_from <= ? ORDER BY h.effective_from DESC LIMIT 1`, [customer.id, today()]);
   if (!current.length) {
     const [future] = await connection.query('SELECT effective_from FROM customer_plan_history WHERE customer_id = ? ORDER BY effective_from LIMIT 1', [customer.id]);
+    await connection.query(`DELETE r FROM customer_plan_rates r JOIN customer_plan_history h ON h.id = r.history_id
+      WHERE h.customer_id = ? AND h.effective_from = ? AND h.plan_id <> ?`, [customer.id, future[0].effective_from, plans[0].id]);
     await connection.query('UPDATE customer_plan_history SET plan_id = ?, created_by_user_id = ? WHERE customer_id = ? AND effective_from = ?', [plans[0].id, actor || null, customer.id, future[0].effective_from]);
     await connection.query('UPDATE customers SET plan_code = ? WHERE id = ?', [planCode, customer.id]);
     await connection.query('UPDATE billing_subscriptions SET cycle_amount_cents = NULL WHERE customer_id = ?', [customer.id]);
@@ -269,6 +302,10 @@ async function postEntry(code, input, actor) {
       const [entries] = await connection.query('SELECT * FROM account_ledger WHERE id = ? AND customer_id = ?', [reverseId, customer.id]);
       const [reversed] = await connection.query('SELECT id FROM account_ledger WHERE reverses_entry_id = ?', [reverseId]);
       if (!entries.length || entries[0].entry_type === 'reversal' || reversed.length) throw fail('This entry cannot be reversed or has already been reversed.');
+      if (entries[0].payment_source === 'paystack') {
+        const [[correction]] = await connection.query('SELECT id FROM payment_corrections WHERE replacement_id = ?', [reverseId]);
+        if (correction) throw fail('This credit is linked to an approved payment correction and cannot be reversed on its own.', 409);
+      }
       debit = Number(entries[0].credit_cents);
       credit = Number(entries[0].debit_cents);
     }
@@ -306,4 +343,4 @@ function startBillingScheduler() {
   return timer;
 }
 
-module.exports = { today, dateText, validDate, monthStart, nextMonth, moneyCents, fail, audit, lockCustomer, planAt, enrolCustomer, schedulePlan, activateSubscription, postEntry, postVerifiedGatewayPayment, runBilling, startBillingScheduler };
+module.exports = { today, dateText, validDate, monthStart, nextMonth, moneyCents, fail, audit, lockCustomer, planAt, customRateAt, saveCustomerRate, enrolCustomer, schedulePlan, activateSubscription, postEntry, postVerifiedGatewayPayment, rebalance, runBilling, startBillingScheduler };

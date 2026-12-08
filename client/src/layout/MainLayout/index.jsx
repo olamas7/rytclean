@@ -1,4 +1,4 @@
-import { Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 
 // material-ui
@@ -8,10 +8,13 @@ import Toolbar from '@mui/material/Toolbar';
 import useMediaQuery from '@mui/material/useMediaQuery';
 
 // project imports
-import { CssBaseline, styled, useTheme } from '@mui/material';
+import { Alert, CssBaseline, Typography, styled, useTheme } from '@mui/material';
+import { roleDefaultRoute } from 'constants/appRoutes';
+import { visibleStaffMenus } from 'constants/menuAccess';
+import { useMainContext } from 'utils/context/MainContextMenu';
+import { LdButton } from 'utils/myButtons';
 import Header from './Header';
 import Sidebar from './Sidebar';
-import Breadcrumbs from 'ui-component/extended/Breadcrumbs';
 import { SET_MENU } from 'store/actions';
 import { drawerWidth } from 'store/constant';
 
@@ -52,6 +55,8 @@ const Main = styled('main', { shouldForwardProp: (prop) => prop !== 'open' && pr
 // ==============================|| MAIN LAYOUT ||============================== //
 
 const MainLayout = () => {
+  const access = useMainContext();
+  const location = useLocation();
   const theme = useTheme();
   const matchDownMd = useMediaQuery(theme.breakpoints.down('md'));
 
@@ -61,6 +66,10 @@ const MainLayout = () => {
   const handleLeftDrawerToggle = () => {
     dispatch({ type: SET_MENU, opened: !leftDrawerOpened });
   };
+  const menus = access?.role && access.role !== 'Customer' ? visibleStaffMenus(access.role, access.menuAccess) : null;
+  const defaultPath = roleDefaultRoute(access?.role);
+  const firstMenu = menus?.length && !location.search && location.pathname === defaultPath && !menus.some(({ path }) => path === defaultPath)
+    ? menus[0].path : null;
 
   return (
     <Box sx={{ display: 'flex' }}>
@@ -85,7 +94,9 @@ const MainLayout = () => {
 
       {/* main content */}
       <Main theme={theme} open={leftDrawerOpened}>
-        <Outlet />
+        {access?.loading ? <Typography role="status" sx={{ p: 2 }}>Loading your menus…</Typography>
+          : access?.error ? <Alert severity="error" action={<LdButton onClick={access.refresh}>Retry</LdButton>}>{access.error}</Alert>
+            : firstMenu ? <Navigate replace to={firstMenu} /> : <Outlet />}
       </Main>
     </Box>
   );

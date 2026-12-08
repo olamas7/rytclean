@@ -2,6 +2,16 @@
 
 Navigation into a section, creation/edit form or detail view uses the page body, not a popup. Root/menu pages have no Back control. The Manager menu places Settings last.
 
+The sidebar links to workspace homes (Manager, Supervisor / Driver, Accountant, Support, Admin, and the Customer Menu) instead of expanding submenus. Their cards use `InlineMenuCard`. The shared workspace shell uses `?panel=…` for a card so the existing forms keep their own navigation parameters (`view`, `section`, `action`, or `fleetView`). When a form or detail is open its own Back control takes priority; at a card's root, Back returns to its workspace home. Old paths for card sections redirect to the matching card while preserving query parameters and hash. The Supervisor / Driver and Accountant menus do not show Dashboard cards.
+
+In **Admin → User Manager**, **User Role** is separate from per-user **Menu Access**. Only checked cards appear. A workspace is hidden if no eligible cards are checked, and its unchecked sections cannot open via app links. Choices are loaded from the active account on sign-in or page reload. Existing users without a saved selection keep their previous menus; an explicitly empty list hides all applicable staff menus. Administrator accounts retain User Manager for recovery, and Super Admin retains all staff menus. The customer portal and existing server permissions do not change.
+
+On new user forms and when changing a role, the role's workspace cards are selected by default (Staff starts with Support → Enumerators). Administrators can add or remove cards, use **Select all** within a workspace to change only that workspace, or use **Use Role Defaults** to restore the defaults. Opening an existing user with an unchanged role retains their saved selection.
+
+User Manager also supports an optional ten-digit staff phone number, visible to administrators. It does not change login, customer phones, or driver profile contacts.
+
+User Manager is not a Support card. Old Support User Manager links return to the Support home, and any previously saved selection for the removed card is ignored.
+
 ## Shared API
 
 - `client/src/utils/useInlineNavigation.js`: URL-backed sections, context parameters, explicit parent hierarchy and safe returns.
@@ -50,7 +60,7 @@ Section definitions should be stable constants outside the component. Only decla
 ## Applied screens
 
 - Manager Settings: Plan Settings/Billing Settings, with nested new/edit plan forms.
-- Customer Management: new/edit customer and customer account.
+- Customer Management: open a customer profile by clicking the row or activating the customer name. Staff attribution stays in the table; Edit is the only row action. Edit and billing return to the inline profile, which shows location and house photo without requiring row-level popup actions.
 - Client Billing and accountant invoice/payment workspaces: customer account details.
 - Customer account: bill details, payment/debit/credit/reversal forms, billing activation and account-level bill-generation confirmation.
 - Admin User Manager: new/edit user.

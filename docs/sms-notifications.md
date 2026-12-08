@@ -17,6 +17,8 @@ HTTPS is the default; its live compatibility is **not verified**. The reference 
 
 ## Events
 
+Customer first-time activation now also sends deliberately requested private verification codes through this transport, independently of automation. Codes never enter the readable SMS history/outbox and are never automatically retried; see `docs/customer-portal.md`. Existing event switches below remain unchanged.
+
 - **Registration:** new successful registrations only; no historical backfill.
 - **Payment received:** actual payment entries only; not credits/debits or idempotent retries. Uses the same `RCPT-ID` as the printed receipt.
 - **Bill issued:** once for each new bill, with frozen amount/reference and due date. A fully prepaid bill can still produce an informational bill-issued SMS; reminders require outstanding debt.
@@ -32,6 +34,7 @@ Opening debit/credit balances do not create invoices, so they do not generate in
 
 - The additive `sms_campaigns` table and `sms_outbox.campaign_id` column/index are already applied and verified locally. Initial setup/tests retain their reusable schema module. Existing automation settings and messages are preserved; the update sends nothing. No separate update command is left for the user.
 - Enter an internal campaign title and message. Both active and inactive customers are included by default, including after Reset Filters; optionally filter by status, category, zone, effective plan, or name/ID/phone search. Templates support `{name}` and `{customerId}` only. A preview matches at most 1000 customers; narrow the filters if more match.
+- Archived legacy plans are not shown in the plan filter. Customers on those plans are still included when no plan filter is applied.
 - The server snapshots personalised messages/recipients. Invalid Ghana numbers are skipped, duplicate phones are collapsed to the first matching customer, and counts are shown. If a shared phone belongs to several customers, its first matching customer's name/ID is used. Deselect individual recipients or use Select All/Clear Selection. Preview tables use normal shared MUI tables.
 - Previews expire after 15 minutes. Customer/phone/message changes are revalidated at confirmation; stale previews must be regenerated. Newly registered customers are not silently added to an existing preview. The draft belongs to its creator and cannot be confirmed by another manager.
 - A confirmation with an explicit charge acknowledgement is required. GSM-7/Unicode SMS unit estimates use the final personalised message, not just the template; actual encoding/charges remain provider-dependent. No balance/pricing API is integrated.

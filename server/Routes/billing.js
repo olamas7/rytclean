@@ -1,6 +1,7 @@
 const express = require('express');
 const { runQuery, withTransaction } = require('../db');
 const { activateSubscription, postEntry, runBilling, lockCustomer, today, dateText, nextMonth } = require('../services/billingAccounts');
+const { listCorrections, requestCorrection, reviewCorrection, reviewRoles } = require('../services/paymentCorrections');
 const router = express.Router();
 
 router.use((req, res, next) => ['Admin', 'Super Admin', 'Manager', 'Accountant'].includes(req.user?.role)
@@ -17,6 +18,7 @@ router.use(async (req, res, next) => {
   try {
     const [user] = await query('SELECT role, status FROM users WHERE id = ?', [req.user.user_id]);
     if (!user || Number(user.status) !== 1 || !['Admin', 'Super Admin', 'Manager', 'Accountant'].includes(user.role)) return res.status(403).json({ code: 2, message: 'Active financial staff access is required.' });
+    req.billingRole = user.role;
     next();
   } catch { res.status(500).json({ code: 2, message: 'Unable to confirm financial access.' }); }
 });
@@ -30,7 +32,7 @@ const invoiceData = (row) => {
 };
 
 router.get('/accounts', handle(async (req, res) => {
-  const rows = await query(`SELECT c.customer_code AS id, UPPER(c.full_name) AS fullName, c.phone, p.name AS planName,
+  const rows = await query(`SELECT c.customer_code AS id, UPPER(c.full_name) AS fullName, c.phone, c.status AS customerStatus, p.name AS planName,
     COALESCE(s.status, 'needs_review') AS billingStatus, s.hold_reason AS holdReason,
     COALESCE(l.balance, 0) AS balanceCents,
     COALESCE(i.overdue, 0) AS overdueCents,
@@ -54,7 +56,8 @@ router.get('/payments', handle(async (req, res) => {
     l.credit_cents AS amountCents, DATE_FORMAT(l.occurred_on, '%Y-%m-%d') AS date,
     l.payment_method AS method, l.payment_reference AS reference, l.description,
     COALESCE(l.payment_source, 'staff') AS source, CASE WHEN l.payment_source = 'paystack' THEN NULL ELSE COALESCE(l.collector_name, u.fullname, 'Legacy staff record') END AS collectorName,
-    EXISTS(SELECT 1 FROM account_ledger r WHERE r.reverses_entry_id = l.id) AS reversed
+    EXISTS(SELECT 1 FROM account_ledger r WHERE r.reverses_entry_id = l.id) AS reversed,
+    EXISTS(SELECT 1 FROM payment_corrections q WHERE q.replacement_id = l.id) AS reassignedCredit
     FROM account_ledger l JOIN customers c ON c.id = l.customer_id LEFT JOIN users u ON u.id = l.created_by_user_id WHERE l.entry_type = 'payment' ORDER BY l.id DESC`);
   return res.json({ code: 1, data: rows.map((row) => ({ ...row, id: String(row.id), amountCents: Number(row.amountCents), receipt: `RCPT-${row.id}`, status: row.reversed ? 'reversed' : 'paid' })) });
 }));
@@ -62,10 +65,32 @@ router.get('/payments', handle(async (req, res) => {
 router.get('/gateway-payments', handle(async (req, res) => {
   const rows = await query(`SELECT g.id, g.reference, c.customer_code AS customerId, UPPER(c.full_name) AS fullName,
     g.amount_cents AS amountCents, g.status, g.environment, g.ledger_id AS ledgerId, g.created_at AS createdAt,
-    g.provider, g.last_checked_at AS lastCheckedAt,
+    g.provider, g.last_checked_at AS lastCheckedAt, q.status AS correctionStatus,
     EXISTS(SELECT 1 FROM account_ledger r WHERE r.reverses_entry_id = g.ledger_id) AS reversed
-    FROM gateway_payments g JOIN customers c ON c.id = g.customer_id ORDER BY g.id DESC`);
+    FROM gateway_payments g JOIN customers c ON c.id = g.customer_id LEFT JOIN payment_corrections q ON q.open_gateway_id = g.id ORDER BY g.id DESC`);
   res.json({ code: 1, data: rows.map((row) => ({ ...row, id: String(row.id), amountCents: Number(row.amountCents), date: dateText(row.createdAt), receipt: row.ledgerId ? `RCPT-${row.ledgerId}` : null })) });
+}));
+const canReview = (req) => reviewRoles.includes(req.user.role) && reviewRoles.includes(req.billingRole);
+router.get('/payment-corrections', handle(async (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ code: 1, data: await listCorrections(), canReview: canReview(req) });
+}));
+router.get('/gateway-payments/:id/correction', handle(async (req, res) => {
+  if (!/^[1-9]\d{0,17}$/.test(req.params.id)) return res.status(400).json({ code: 2, message: 'Select a valid Paystack transaction.' });
+  const [payment] = await query(`SELECT g.phone AS payerPhone FROM gateway_payments g WHERE g.id = ?
+    AND g.environment = 'live' AND g.status = 'success' AND g.ledger_id IS NOT NULL
+    AND NOT EXISTS(SELECT 1 FROM account_ledger r WHERE r.reverses_entry_id = g.ledger_id)
+    AND NOT EXISTS(SELECT 1 FROM payment_corrections q WHERE q.open_gateway_id = g.id)`, [req.params.id]);
+  if (!payment) return res.status(409).json({ code: 2, message: 'This payment is no longer available for correction. Refresh the payment list.' });
+  res.set('Cache-Control', 'no-store').json({ code: 1, data: payment });
+}));
+router.post('/gateway-payments/:id/correction', handle(async (req, res) => {
+  const data = await requestCorrection(req.params.id, req.body || {}, req.user.user_id);
+  res.json({ code: 1, data, message: 'Payment correction is awaiting approval. No balances have changed.' });
+}));
+router.post('/payment-corrections/:id/review', handle(async (req, res) => {
+  if (!canReview(req)) return res.status(403).json({ code: 2, message: 'Only an Accountant or Manager can review payment corrections.' });
+  const data = await reviewCorrection(req.params.id, req.body || {}, req.user.user_id);
+  res.json({ code: 1, data, message: data.status === 'approved' ? 'Payment credit moved to the intended account.' : 'Correction rejected. No credit was moved.' });
 }));
 router.post('/gateway-payments/:id/verify', handle(async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ code: 2, message: 'Select a valid Paystack transaction.' });
@@ -82,7 +107,9 @@ router.get('/customers/:id/account', handle(async (req, res) => {
     const [plan] = await connection.query(`SELECT p.plan_code AS planId, p.name AS planName FROM customer_plan_history h JOIN plans p ON p.id = h.plan_id WHERE h.customer_id = ? AND h.effective_from <= UTC_DATE() ORDER BY h.effective_from DESC LIMIT 1`, [customer.id]);
     const [pending] = await connection.query(`SELECT p.plan_code AS planId, p.name AS planName, DATE_FORMAT(h.effective_from, '%Y-%m-%d') AS effectiveFrom
       FROM customer_plan_history h JOIN plans p ON p.id = h.plan_id WHERE h.customer_id = ? AND h.effective_from > UTC_DATE() ORDER BY h.effective_from LIMIT 1`, [customer.id]);
-    const [entries] = await connection.query('SELECT l.*, u.fullname AS actor_name FROM account_ledger l LEFT JOIN users u ON u.id = l.created_by_user_id WHERE l.customer_id = ? ORDER BY l.id', [customer.id]);
+    const [entries] = await connection.query(`SELECT l.*, u.fullname AS actor_name,
+      EXISTS(SELECT 1 FROM payment_corrections q WHERE q.replacement_id = l.id) AS reassignedCredit
+      FROM account_ledger l LEFT JOIN users u ON u.id = l.created_by_user_id WHERE l.customer_id = ? ORDER BY l.id`, [customer.id]);
     const reversed = new Set(entries.filter((entry) => entry.reverses_entry_id).map((entry) => String(entry.reverses_entry_id)));
     let balance = 0;
     const statement = entries.map((entry) => {
@@ -93,7 +120,8 @@ router.get('/customers/:id/account', handle(async (req, res) => {
       return { id: String(entry.id), date: dateText(entry.occurred_on), type: entry.entry_type, description: entry.description,
         debitCents: debit, creditCents: credit, balanceCents: balance, method: entry.payment_method, reference: entry.payment_reference,
         source: entry.payment_source || (entry.entry_type === 'payment' ? 'staff' : null), collectorName: entry.payment_source === 'paystack' ? null : entry.collector_name || entry.actor_name || 'Legacy staff record',
-        invoiceId: entry.invoice_id ? String(entry.invoice_id) : null, reversed: reversed.has(String(entry.id)), reversesEntryId: entry.reverses_entry_id ? String(entry.reverses_entry_id) : null };
+        invoiceId: entry.invoice_id ? String(entry.invoice_id) : null, reversed: reversed.has(String(entry.id)), reversesEntryId: entry.reverses_entry_id ? String(entry.reverses_entry_id) : null,
+        reassignedCredit: Boolean(entry.reassignedCredit) };
     });
     const [invoiceRows] = await connection.query('SELECT * FROM billing_invoices WHERE customer_id = ? ORDER BY id DESC', [customer.id]);
     const invoices = invoiceRows.map(invoiceData);

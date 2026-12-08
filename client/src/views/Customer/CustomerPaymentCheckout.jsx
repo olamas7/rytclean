@@ -7,6 +7,7 @@ import { formatCurrency } from 'utils/formatters';
 import { printPaymentReceipt } from 'utils/accountPrinting';
 import { newRequestKey } from 'services/api/billingService';
 import { paymentConfiguration, lookupPaymentCustomer, initiateCustomerPayment, checkCustomerPayment, recoverCustomerPayment, submitPaymentOtp } from 'services/api/customerPaymentService';
+import { maxCustomerTagLength, validPublicCustomerTag } from 'constants/customerTags';
 
 const storageKey = 'rytcleanPaymentSession';
 const sections = { pay: { label: 'Pay Customer' }, status: { label: 'Payment Status', parent: 'pay' } };
@@ -39,7 +40,7 @@ export default function CustomerPaymentCheckout() {
         try { await callback(); } catch (err) { setError(errorText(err)); }
         finally { lock.current = false; setBusy(false); }
     };
-    const lookup = (event) => { event.preventDefault(); work(async () => {
+    const lookup = (event) => { event.preventDefault(); if (!validPublicCustomerTag(customerId) || access?.requestKey) return; work(async () => {
         const result = await lookupPaymentCustomer(customerId);
         persist(result); setPayment(null); requestKey.current = newRequestKey();
         inline.open('pay');
@@ -85,17 +86,18 @@ export default function CustomerPaymentCheckout() {
     }, [inline.view, access?.token, reference]);
     const change = (field, value) => setValues((previous) => ({ ...previous, [field]: value, confirmed: false }));
     const unresolved = access?.reference && !['success', 'failed'].includes(payment?.status);
-    const shortcode = <Alert severity="info"><Typography fontWeight={700}>You can also pay by USSD: dial *412*99#</Typography>Follow the prompts and keep your five-digit customer ID ready. USSD payments are not yet automatically received or reconciled by this app; contact the office with your payment reference if needed.</Alert>;
+    const shortcode = <Alert severity="info"><Typography fontWeight={700}>You can also pay by USSD: dial *412*99#</Typography>Follow the prompts. If your tag is not accepted there, use online payment or contact the office. USSD payments are not yet automatically received or reconciled by this app.</Alert>;
     return <Box sx={{ p: { xs: 1, md: 3 }, maxWidth: 850, mx: 'auto', width: '100%' }}><Stack spacing={2}>
-        <PageHeader title={inline.view ? sections[inline.view].label : 'Customer Payment'} description="Pay for a customer using their five-digit customer ID." inlineNavigation={inline.navigation} />
+        <PageHeader title={inline.view ? sections[inline.view].label : 'Customer Payment'} description="Pay for RytClean waste collection using your customer tag ID." inlineNavigation={inline.navigation} />
         {shortcode}
         {error && <Alert severity="error">{error}</Alert>}
         {configLoading ? <Typography role="status">Loading payment options…</Typography> : !config ? <LdButton onClick={loadConfig} loading={configLoading}>Retry Payment Options</LdButton> : !config.configured ? <Alert severity="warning">Online payment is not configured. Please contact the office or use the shortcode above.</Alert> : <>
             {config.environment === 'test' && <Alert severity="info">PAYSTACK TEST MODE: no real money is collected. Test transactions do not credit real customer balances.</Alert>}
             {!inline.view ? <Paper component="form" onSubmit={lookup} variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: 3 }}><Stack spacing={2}>
-                <TextField label="Five-digit Customer ID" value={customerId} onChange={(event) => setCustomerId(event.target.value.replace(/\D/g, '').slice(0, 5))} required disabled={busy} inputProps={{ inputMode: 'numeric', pattern: '[1-9][0-9]{4}', maxLength: 5 }} helperText="Enter the ID given to you by RytClean. This does not provide account-history access." />
+                <TextField label="Customer Tag ID" value={customerId} onChange={(event) => setCustomerId(event.target.value.toUpperCase())} required disabled={busy}
+                    inputProps={{ maxLength: maxCustomerTagLength, autoCapitalize: 'characters' }} helperText="Use your tag (e.g. PP002) or existing five-digit ID. This does not provide account-history access." />
                 {access?.requestKey && <Alert severity="info">Resume your existing payment before starting another. Do not repeat a payment while confirmation is pending.</Alert>}
-                <LdButton type="submit" loading={busy} disabled={!/^[1-9]\d{4}$/.test(customerId) || Boolean(access?.requestKey)}>Continue to Payment</LdButton>
+                <LdButton type="submit" loading={busy} disabled={!validPublicCustomerTag(customerId) || Boolean(access?.requestKey)}>Continue to Payment</LdButton>
                 {(access?.reference || access?.requestKey) && <LdButton variant="outlined" loading={busy} onClick={resume}>Resume Existing Payment</LdButton>}
             </Stack></Paper> : !access?.token ? <Alert severity="warning">Your payment session is unavailable. Use Back to enter the customer ID again. Keep any existing payment reference and check with the office before paying again.</Alert> : inline.view === 'pay' ? <Paper component="form" onSubmit={initiate} variant="outlined" sx={{ p: { xs: 2, md: 3 }, borderRadius: 3 }}><Stack spacing={2}>
                 <Typography variant="h3">{access.displayName} · {access.customerId}</Typography>

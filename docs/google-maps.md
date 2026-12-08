@@ -14,8 +14,8 @@ Required services: Maps JavaScript API and Places API (New). Set Google Cloud bu
 - Moving a pin clears the previous location address instead of keeping an incorrect Google search address; the user can enter/confirm the correct address. Customer location description remains independent.
 - Customer preview: advanced marker and external Google Maps driving-navigation link.
 - Customer map: independent search and status/category/zone/plan filters inside the map view, reset to all customers, visible ID/name marker labels, safe text popups, uppercase names and automatic bounds. Opens with current table filters; changing/resetting map filters does not change the table. Matching customers without valid coordinates are counted explicitly.
-- Zone coverage: saved polygons including interior rings, details on click and automatic bounds.
-- Boundary/route fields: click to add points, drag existing vertices/midpoints, undo last point and clear. Uses native Polygon/Polyline, not the retired Drawing Library.
+- Zone coverage: saved polygons including interior rings, details on click and automatic bounds. The server assigns new zone codes; unmapped zones can be saved and appear in the table only. Clearing a boundary removes the geometry, not the zone.
+- Boundary/route fields: click to add points and drag existing vertices/midpoints. For a zone, select an outer point from the map or point list to remove it, or clear the entire boundary. Uses native Polygon/Polyline, not the retired Drawing Library.
 - Existing database coordinates and GeoJSON are retained. GeoJSON remains `[longitude, latitude]`; browser map points use `{ lat, lng }`. No data migration was needed for map replacement.
 
 Google map controls and Google Places' own accessible search widget are provider UI; app-owned actions use `LdButton`.

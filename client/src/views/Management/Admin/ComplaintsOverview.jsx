@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import PropTypes from 'prop-types';
 import { Alert, Autocomplete, Box, Paper, Stack, TextField } from '@mui/material';
+import { supportNavigation } from 'constants/supportSections';
 import { fleetGet, fleetPost } from 'services/api/fleetService';
 import { PageHeader, FormActions } from 'ui-component/PageLayout';
 import { AppTable, TablePrimaryText, TableToolbar } from 'utils/controls/Tables';
@@ -8,7 +10,7 @@ import useInlineNavigation from 'utils/useInlineNavigation';
 import StatusBadge from 'ui-component/StatusBadge';
 
 const sections = { new: { label: 'Record Collection Complaint' } };
-export default function ComplaintsOverview() {
+export default function ComplaintsOverview({ inSupport = false }) {
     const [rows, setRows] = useState([]);
     const [customers, setCustomers] = useState([]);
     const [customer, setCustomer] = useState(null);
@@ -19,7 +21,9 @@ export default function ComplaintsOverview() {
     const [feedback, setFeedback] = useState('');
     const [search, setSearch] = useState('');
     const lock = useRef(false);
-    const inline = useInlineNavigation({ sections, rootLabel: 'Complaints Overview', blocked: saving });
+    const inline = useInlineNavigation({ ...(inSupport ? supportNavigation : { sections, rootLabel: 'Complaints Overview' }), blocked: saving });
+    const newView = inSupport ? 'ticket-new' : 'new';
+    const creating = inline.view === newView;
     const canWrite = ['Admin', 'Super Admin', 'Manager', 'Support'].includes(localStorage.getItem('admin_role'));
     const load = useCallback(async () => {
         setLoading(true); setError('');
@@ -42,9 +46,10 @@ export default function ComplaintsOverview() {
         finally { lock.current = false; setSaving(false); }
     };
     return <Box sx={{ p: { xs: 1, md: 2 } }}><Stack spacing={2}>
-        <PageHeader title={inline.view ? 'Record Collection Complaint' : 'Complaints Overview'} inlineNavigation={inline.navigation} actions={!inline.view && canWrite && <LdButton onClick={() => { setError(''); inline.open('new'); }}>Record Complaint</LdButton>} />
+        <PageHeader title={creating ? 'Record Collection Complaint' : inSupport ? 'Ticket Management' : 'Complaints Overview'} inlineNavigation={inline.navigation}
+            actions={!creating && canWrite && <LdButton onClick={() => { setError(''); inline.open(newView); }}>Record Complaint</LdButton>} />
         {error && <Alert severity="error">{error}</Alert>}{feedback && <Alert severity="success">{feedback}</Alert>}
-        {inline.view ? !canWrite ? <Alert severity="info">Manager or support access is required.</Alert> : <Paper component="form" onSubmit={save} variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={2}>
+        {creating ? !canWrite ? <Alert severity="info">Manager or support access is required.</Alert> : <Paper component="form" onSubmit={save} variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={2}>
             <Autocomplete options={customers} value={customer} onChange={(_, value) => setCustomer(value)} getOptionLabel={(value) => `${value.name} · ${value.customer_code}`} isOptionEqualToValue={(a, b) => a.id === b.id} loading={loading} disabled={saving} renderInput={(props) => <TextField {...props} label="Customer" required />} />
             <TextField label="Complaint / Site Condition" required multiline minRows={3} value={description} onChange={(event) => setDescription(event.target.value)} inputProps={{ maxLength: 1000 }} disabled={saving} />
             <Alert severity="info">Open complaints appear red on assigned route maps. Drivers must attach evidence when confirming a flagged visit. This does not automatically resolve the complaint.</Alert>
@@ -56,3 +61,4 @@ export default function ComplaintsOverview() {
         ]} emptyTitle="No collection complaints recorded" toolbar={<TableToolbar title="Latest 500 Complaints" count={rows.length} searchValue={search} onSearchChange={setSearch} searchLabel="Search customer or complaint" actions={<LdButton onClick={load} loading={loading}>Refresh</LdButton>} />} />}
     </Stack></Box>;
 }
+ComplaintsOverview.propTypes = { inSupport: PropTypes.bool };

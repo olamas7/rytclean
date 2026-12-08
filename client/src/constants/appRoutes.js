@@ -19,11 +19,15 @@ export const appRoutes = {
             customers: '/management/admin/customers',
             billing: '/management/manager/billing',
             sms: '/management/manager/sms-notifications',
+            planRequests: '/management/manager/plan-requests',
             pickups: '/management/admin/pickups',
             assignments: '/management/admin/assignments',
             routes: '/management/admin/routes',
             complaints: '/management/admin/complaints',
-            reports: '/management/admin/reports'
+            reports: '/management/admin/reports',
+            enumeration: '/management/enumeration/visits',
+            enumerationReview: '/management/enumeration/review',
+            fieldOperations: '/management/operations/field-tracking'
         },
         driver: {
             dashboard: '/management/driver/dashboard',
@@ -41,7 +45,8 @@ export const appRoutes = {
         support: {
             dashboard: '/management/support/dashboard',
             tickets: '/management/support/tickets',
-            issueDetail: '/management/support/issue-detail'
+            issueDetail: '/management/support/issue-detail',
+            users: '/management/support/users'
         },
         supervisor: {
             dashboard: '/management/supervisor/dashboard',
@@ -51,4 +56,17 @@ export const appRoutes = {
     }
 };
 
-export const defaultRoute = appRoutes.customer.dashboard;
+export const workspaceRoutes = {
+    customer: '/customer',
+    manager: '/management/manager',
+    driver: '/management/driver',
+    accountant: '/management/accountant',
+    admin: '/admin',
+    support: appRoutes.management.support.dashboard
+};
+
+export const defaultRoute = workspaceRoutes.customer;
+export const roleDefaultRoute = (role) => role === 'Customer' ? workspaceRoutes.customer
+    : ['Driver', 'Supervisor'].includes(role) ? workspaceRoutes.driver
+        : role === 'Accountant' ? workspaceRoutes.accountant
+            : role === 'Support' ? workspaceRoutes.support : workspaceRoutes.manager;

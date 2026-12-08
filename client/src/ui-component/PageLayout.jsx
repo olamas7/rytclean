@@ -1,21 +1,27 @@
 import PropTypes from 'prop-types';
-import { useEffect, useRef } from 'react';
+import { createContext, useContext, useEffect, useRef } from 'react';
 import { Box, Stack, Typography } from '@mui/material';
 import { LdButton } from 'utils/myButtons';
 import InlineNavigation from './InlineNavigation';
 
+export const WorkspaceNavigationContext = createContext(null);
+
 export const PageHeader = ({ title, description, actions, inlineNavigation }) => {
   const heading = useRef(null);
   const wasInline = useRef(false);
-  const active = Boolean(inlineNavigation?.active);
-  const view = inlineNavigation?.view;
+  const workspaceNavigation = useContext(WorkspaceNavigationContext);
+  const navigation = !inlineNavigation?.active && workspaceNavigation
+    ? { ...workspaceNavigation, disabled: workspaceNavigation.disabled || inlineNavigation?.disabled }
+    : inlineNavigation;
+  const active = Boolean(navigation?.active);
+  const view = navigation?.view;
   useEffect(() => {
     if (active || wasInline.current) heading.current?.focus();
     wasInline.current = active;
   }, [active, view]);
   return (
   <Box>
-  <InlineNavigation {...inlineNavigation} />
+  <InlineNavigation {...navigation} />
   <Stack
     direction={{ xs: 'column', md: 'row' }}
     spacing={2}

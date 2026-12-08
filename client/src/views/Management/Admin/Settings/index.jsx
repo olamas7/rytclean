@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Add, Edit, Payments, Refresh, Tune } from '@mui/icons-material';
-import { Alert, Box, Grid, Paper, Stack, Typography } from '@mui/material';
+import { Alert, Box, Grid, Paper, Typography } from '@mui/material';
 import StatusBadge from 'ui-component/StatusBadge';
 import { PageHeader } from 'ui-component/PageLayout';
+import InlineMenuCard from 'ui-component/InlineMenuCard';
 import { createPlan, getPlans, updatePlan } from 'services/api/plansService';
 import { AppTable, TableActionButton, TableFilter, TablePrimaryText, TableToolbar } from 'utils/controls/Tables';
 import useInlineNavigation from 'utils/useInlineNavigation';
 import { formatCurrency, formatDate } from 'utils/formatters';
+import { STANDARD_PLAN_CODE } from 'constants/standardBins';
 import { LdButton } from 'utils/myButtons';
 import PlanSettingsForm from './components/PlanSettingsForm';
 import BillingSettings from './components/BillingSettings';
@@ -68,7 +70,10 @@ const AdminSettings = () => {
         <Grid container spacing={2}>
             {[{ id: 'plans', title: 'Plan Settings', description: 'Create plans and schedule pricing changes.', icon: Tune }, { id: 'billing', title: 'Billing Settings', description: 'Choose how to bill clients joining mid-month.', icon: Payments }].map((item) => {
                 const Icon = item.icon;
-                return <Grid item xs={12} md={6} key={item.id}><Paper variant="outlined" sx={{ p: 2.5, borderRadius: 2, height: '100%' }}><Stack spacing={1.5} alignItems="flex-start"><Icon color="primary" /><Typography component="h2" variant="h4">{item.title}</Typography><Typography variant="body2" color="text.secondary">{item.description}</Typography><LdButton variant="outlined" onClick={() => inline.open(item.id)}>Open {item.title}</LdButton></Stack></Paper></Grid>;
+                return <Grid item xs={12} sm={6} key={item.id}>
+                    <InlineMenuCard label={item.title} description={item.description} icon={<Icon />}
+                        tone={item.id === 'billing' ? 'success' : 'primary'} onOpen={() => inline.open(item.id)} />
+                </Grid>;
             })}
         </Grid>
     </Box>;
@@ -85,9 +90,11 @@ const AdminSettings = () => {
     const columns = [
         { id: 'name', label: 'Plan', sortable: true, render: (plan) => <TablePrimaryText fontSize={14} primary={plan.name} secondary={plan.planCode} /> },
         { id: 'billingCycle', label: 'Cycle', sortable: true, render: (plan) => ({ monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[plan.billingCycle]) },
-        { id: 'amount', label: 'Current Amount', align: 'right', sortable: true, getValue: (plan) => Number(plan.amount), render: (plan) => formatCurrency(plan.amount) },
+        { id: 'amount', label: 'Current Amount', align: 'right', sortable: true, getValue: (plan) => Number(plan.amount),
+            render: (plan) => `${formatCurrency(plan.amount)}${plan.planCode === STANDARD_PLAN_CODE ? ' / bin' : ''}` },
         { id: 'nextAmount', label: 'Next-Cycle Amount', align: 'right', render: (plan) => plan.nextAmount === null || plan.nextAmount === undefined ? '—' : <TablePrimaryText fontSize={14} primary={formatCurrency(plan.nextAmount)} secondary={`From ${formatDate(plan.nextEffectiveDate)}`} /> },
         { id: 'pickupFrequency', label: 'Pickups / Week', sortable: true },
+        { id: 'binCount', label: 'Bins Included', sortable: true, render: (plan) => plan.binCount ?? 'Not set' },
         { id: 'graceDays', label: 'Grace Days', sortable: true },
         { id: 'customerCount', label: 'Customers', sortable: true },
         { id: 'status', label: 'Status', render: (plan) => <StatusBadge label={plan.status} /> },

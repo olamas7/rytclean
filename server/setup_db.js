@@ -1,7 +1,19 @@
 require('dotenv').config();
 const mysql = require('mysql2/promise');
 const migrateCustomerDetails = require('./migrations/customerDetails');
+const migrateRecordAttribution = require('./migrations/recordAttribution');
+const migrateEnumeration = require('./migrations/enumeration');
+const migrateCustomerEnumerationReviews = require('./migrations/customerEnumerationReviews');
 const migrateCustomerHousePhoto = require('./migrations/customerHousePhoto');
+const migrateCustomerBinPhoto = require('./migrations/customerBinPhoto');
+const migrateCustomerPhotoUploads = require('./migrations/customerPhotoUploads');
+const migrateRequiredPasswordChange = require('./migrations/requiredPasswordChange');
+const migrateFieldWork = require('./migrations/fieldWork');
+const migratePlanBinCounts = require('./migrations/planBinCounts');
+const migrateCustomerCustomBins = require('./migrations/customerCustomBins');
+const migrateStandardBinPlan = require('./migrations/standardBinPlan');
+const retireLegacyPlans = require('./migrations/retireLegacyPlans');
+const consolidateLegacyStandardPlans = require('./migrations/consolidateLegacyStandardPlans');
 const migrateSubscriptionPricing = require('./migrations/subscriptionPricing');
 const migrateBillingAccounts = require('./migrations/billingAccounts');
 const migrateSmsNotifications = require('./migrations/smsNotifications');
@@ -9,6 +21,8 @@ const migrateSmsCampaigns = require('./migrations/smsCampaigns');
 const migrateFleetOperations = require('./migrations/fleetOperations');
 const migrateFuelRegister = require('./migrations/fuelRegister');
 const migrateCustomerPayments = require('./migrations/customerPayments');
+const migrateCustomerPortal = require('./migrations/customerPortal');
+const migrateCustomerRates = require('./migrations/customerRates');
 
 const {
   DB_HOST,
@@ -48,6 +62,9 @@ async function setupDatabase() {
     `);
 
     await connection.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS work_title VARCHAR(80) NOT NULL DEFAULT 'admin' AFTER role");
+    await require('./migrations/staffMenuAccess')(connection);
+    await require('./migrations/staffPhone')(connection);
+    await migrateRequiredPasswordChange(connection);
 
     await connection.query(`
       CREATE TABLE IF NOT EXISTS activity_logs (
@@ -108,7 +125,7 @@ async function setupDatabase() {
         phone VARCHAR(40) NOT NULL,
         email VARCHAR(150) NOT NULL,
         address VARCHAR(255) NULL,
-        zone_code VARCHAR(40) NOT NULL,
+        zone_code VARCHAR(40) NULL,
         plan_code VARCHAR(60) NOT NULL,
         latitude DECIMAL(10, 7) NULL,
         longitude DECIMAL(10, 7) NULL,
@@ -124,7 +141,17 @@ async function setupDatabase() {
     await connection.query('ALTER TABLE customers ADD COLUMN IF NOT EXISTS longitude DECIMAL(10, 7) NULL');
     await connection.query('ALTER TABLE customers ADD COLUMN IF NOT EXISTS location_address VARCHAR(255) NULL');
     await migrateCustomerDetails(connection);
+    await require('./migrations/customerAddressLength')(connection);
+    await migrateRecordAttribution(connection);
+    await migrateEnumeration(connection);
+    await migrateCustomerEnumerationReviews(connection);
     await migrateCustomerHousePhoto(connection);
+    await migrateCustomerBinPhoto(connection);
+    await migrateCustomerPhotoUploads(connection);
+    await migrateFieldWork(connection);
+    await migratePlanBinCounts(connection);
+    await migrateCustomerCustomBins(connection);
+    await require('./migrations/customerBinRateNote')(connection);
 
     await connection.query(`
       CREATE TABLE IF NOT EXISTS collection_routes (
@@ -252,350 +279,20 @@ async function setupDatabase() {
       ['System Admin', 'admin', 'admin123', 'Admin', 'admin', 1, 'admin'],
     );
 
-    await connection.query(
-      `
-        INSERT INTO users (fullname, username, password, role, work_title, status)
-        SELECT ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM users WHERE username = ?
-        );
-      `,
-      ['Samuel Addo', 'driver001', 'driver123', 'Driver', 'driver', 1, 'driver001'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO users (fullname, username, password, role, work_title, status)
-        SELECT ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM users WHERE username = ?
-        );
-      `,
-      ['Josephine Quaye', 'driver002', 'driver123', 'Driver', 'driver', 1, 'driver002'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO users (fullname, username, password, role, work_title, status)
-        SELECT ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM users WHERE username = ?
-        );
-      `,
-      ['New Driver User', 'driver003', 'driver123', 'Driver', 'driver', 1, 'driver003'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO zones (zone_code, name, city, coverage_area, status)
-        SELECT ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM zones WHERE zone_code = ?
-        );
-      `,
-      ['ZONE-AC-01', 'East Legon Zone', 'Accra', 'East Legon and Adjiringanor', 'active', 'ZONE-AC-01'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO zones (zone_code, name, city, coverage_area, status)
-        SELECT ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM zones WHERE zone_code = ?
-        );
-      `,
-      ['ZONE-AC-02', 'Central Accra Zone', 'Accra', 'Osu, Ridge, and Ministries', 'active', 'ZONE-AC-02'],
-    );
-
-    await connection.query(
-      `
-        UPDATE zones
-        SET
-          boundary_geojson = ?,
-          center_lat = ?,
-          center_lng = ?
-        WHERE zone_code = ?
-          AND (boundary_geojson IS NULL OR center_lat IS NULL OR center_lng IS NULL);
-      `,
-      [
-        JSON.stringify({
-          type: 'Polygon',
-          coordinates: [[[-0.1618, 5.6482], [-0.143, 5.6482], [-0.143, 5.6204], [-0.1618, 5.6204], [-0.1618, 5.6482]]],
-        }),
-        5.6343,
-        -0.1524,
-        'ZONE-AC-01',
-      ],
-    );
-
-    await connection.query(
-      `
-        UPDATE zones
-        SET
-          boundary_geojson = ?,
-          center_lat = ?,
-          center_lng = ?
-        WHERE zone_code = ?
-          AND (boundary_geojson IS NULL OR center_lat IS NULL OR center_lng IS NULL);
-      `,
-      [
-        JSON.stringify({
-          type: 'Polygon',
-          coordinates: [[[-0.2255, 5.5827], [-0.1984, 5.5827], [-0.1984, 5.5534], [-0.2255, 5.5534], [-0.2255, 5.5827]]],
-        }),
-        5.568,
-        -0.212,
-        'ZONE-AC-02',
-      ],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO plans (plan_code, name, billing_cycle, amount, pickup_frequency, grace_days, status)
-        SELECT ?, ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM plans WHERE plan_code = ?
-        );
-      `,
-      ['HOME-BASIC', 'Home Basic', 'monthly', 120, 1, 7, 'active', 'HOME-BASIC'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO plans (plan_code, name, billing_cycle, amount, pickup_frequency, grace_days, status)
-        SELECT ?, ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM plans WHERE plan_code = ?
-        );
-      `,
-      ['HOME-PLUS', 'Home Plus', 'monthly', 220, 2, 10, 'active', 'HOME-PLUS'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO plans (plan_code, name, billing_cycle, amount, pickup_frequency, grace_days, status)
-        SELECT ?, ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM plans WHERE plan_code = ?
-        );
-      `,
-      ['BIZ-PRO', 'Business Pro', 'monthly', 520, 4, 14, 'inactive', 'BIZ-PRO'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO customers (customer_code, full_name, phone, email, address, zone_code, plan_code, status, next_pickup_date)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM customers WHERE customer_code = ?
-        );
-      `,
-      ['CUST-001', 'Ama Boateng', '+233-24-110-2201', 'ama.boateng@example.com', '14 Palm Street, East Legon, Accra', 'ZONE-AC-01', 'PLAN-WEEKLY', 'active', '2026-04-24', 'CUST-001'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO customers (customer_code, full_name, phone, email, address, zone_code, plan_code, status, next_pickup_date)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM customers WHERE customer_code = ?
-        );
-      `,
-      ['CUST-002', 'Kwesi Mensah', '+233-54-443-1010', 'kwesi.mensah@example.com', '6 Ring Road Central, Accra', 'ZONE-AC-02', 'PLAN-BIWEEKLY', 'active', '2026-04-27', 'CUST-002'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO customers (customer_code, full_name, phone, email, address, zone_code, plan_code, status, next_pickup_date)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM customers WHERE customer_code = ?
-        );
-      `,
-      ['CUST-003', 'Kojo Asare', '+233-27-900-8842', 'kojo.asare@example.com', '22 Liberation Road, Tema', 'ZONE-TM-01', 'PLAN-BUSINESS', 'active', '2026-04-23', 'CUST-003'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO customers (customer_code, full_name, phone, email, address, zone_code, plan_code, status, next_pickup_date)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM customers WHERE customer_code = ?
-        );
-      `,
-      ['CUST-004', 'Nana Ofori', '+233-20-113-7761', 'nana.ofori@example.com', '88 Oxford Street, Osu', 'ZONE-AC-01', 'PLAN-ONETIME', 'inactive', null, 'CUST-004'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO customers (customer_code, full_name, phone, email, address, zone_code, plan_code, status, next_pickup_date)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (
-          SELECT 1 FROM customers WHERE customer_code = ?
-        );
-      `,
-      ['CUST-005', 'Esi Lamptey', '+233-55-410-9934', 'esi.lamptey@example.com', '17 Spintex Road, Accra', 'ZONE-AC-03', 'PLAN-WEEKLY', 'active', '2026-04-25', 'CUST-005'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO collection_routes (route_code, route_name, zone_id, start_point, end_point, estimated_duration_mins, status, notes)
-        SELECT ?, ?, z.id, ?, ?, ?, ?, ?
-        FROM zones z
-        WHERE z.zone_code = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM collection_routes WHERE route_code = ?
-          );
-      `,
-      ['RTE-AC-01', 'East Legon Morning Route', 'A&C Junction', 'Otano Junction', 120, 'active', 'Weekday residential collection', 'ZONE-AC-01', 'RTE-AC-01'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO collection_routes (route_code, route_name, zone_id, start_point, end_point, estimated_duration_mins, status, notes)
-        SELECT ?, ?, z.id, ?, ?, ?, ?, ?
-        FROM zones z
-        WHERE z.zone_code = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM collection_routes WHERE route_code = ?
-          );
-      `,
-      ['RTE-AC-02', 'Central Accra Core Route', 'Independence Avenue', 'Oxford Street', 95, 'active', 'Dense commercial corridor pickups', 'ZONE-AC-02', 'RTE-AC-02'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO drivers (user_id, driver_code, full_name, phone, vehicle_number, zone_id, status, completion_rate)
-        SELECT u.id, ?, ?, ?, ?, z.id, ?, ?
-        FROM users u
-        JOIN zones z ON z.zone_code = ?
-        WHERE u.username = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM drivers WHERE driver_code = ?
-          );
-      `,
-      ['DRV-001', 'Samuel Addo', '+233-24-300-7781', 'GC-4123-22', 'available', 96, 'ZONE-AC-01', 'driver001', 'DRV-001'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO drivers (user_id, driver_code, full_name, phone, vehicle_number, zone_id, status, completion_rate)
-        SELECT u.id, ?, ?, ?, ?, z.id, ?, ?
-        FROM users u
-        JOIN zones z ON z.zone_code = ?
-        WHERE u.username = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM drivers WHERE driver_code = ?
-          );
-      `,
-      ['DRV-002', 'Josephine Quaye', '+233-55-404-3002', 'GT-2301-24', 'on-route', 93, 'ZONE-AC-02', 'driver002', 'DRV-002'],
-    );
-
-    await connection.query(
-      `
-        UPDATE drivers d
-        JOIN users u ON u.username = 'driver001'
-        SET d.user_id = u.id
-        WHERE d.driver_code = 'DRV-001'
-          AND d.user_id IS NULL;
-      `,
-    );
-
-    await connection.query(
-      `
-        UPDATE drivers d
-        JOIN users u ON u.username = 'driver002'
-        SET d.user_id = u.id
-        WHERE d.driver_code = 'DRV-002'
-          AND d.user_id IS NULL;
-      `,
-    );
-
-    await connection.query(
-      `
-        INSERT INTO pickup_requests
-        (pickup_code, customer_code, zone_id, driver_id, waste_type, pickup_date, pickup_time, status, emergency, extra_bin, address)
-        SELECT ?, ?, z.id, d.id, ?, ?, ?, ?, ?, ?, ?
-        FROM zones z
-        LEFT JOIN drivers d ON d.driver_code = ?
-        WHERE z.zone_code = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM pickup_requests WHERE pickup_code = ?
-          );
-      `,
-      ['PK-2026-001', 'CUST-001', 'Household', '2026-04-24', '08:30:00', 'scheduled', 0, 1, '14 Palm Street, East Legon, Accra', 'DRV-001', 'ZONE-AC-01', 'PK-2026-001'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO pickup_requests
-        (pickup_code, customer_code, zone_id, driver_id, waste_type, pickup_date, pickup_time, status, emergency, extra_bin, address)
-        SELECT ?, ?, z.id, d.id, ?, ?, ?, ?, ?, ?, ?
-        FROM zones z
-        LEFT JOIN drivers d ON d.driver_code = ?
-        WHERE z.zone_code = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM pickup_requests WHERE pickup_code = ?
-          );
-      `,
-      ['PK-2026-002', 'CUST-002', 'Recyclables', '2026-04-27', '09:00:00', 'assigned', 0, 0, '6 Ring Road Central, Accra', 'DRV-002', 'ZONE-AC-02', 'PK-2026-002'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO pickup_requests
-        (pickup_code, customer_code, zone_id, driver_id, waste_type, pickup_date, pickup_time, status, emergency, extra_bin, address)
-        SELECT ?, ?, z.id, d.id, ?, ?, ?, ?, ?, ?, ?
-        FROM zones z
-        LEFT JOIN drivers d ON d.driver_code = ?
-        WHERE z.zone_code = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM pickup_requests WHERE pickup_code = ?
-          );
-      `,
-      ['PK-2026-003', 'CUST-003', 'Commercial', '2026-04-23', '07:40:00', 'on the way', 1, 1, '22 Liberation Road, Airport Residential, Accra', 'DRV-001', 'ZONE-AC-01', 'PK-2026-003'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO pickup_requests
-        (pickup_code, customer_code, zone_id, driver_id, waste_type, pickup_date, pickup_time, status, emergency, extra_bin, address)
-        SELECT ?, ?, z.id, d.id, ?, ?, ?, ?, ?, ?, ?
-        FROM zones z
-        LEFT JOIN drivers d ON d.driver_code = ?
-        WHERE z.zone_code = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM pickup_requests WHERE pickup_code = ?
-          );
-      `,
-      ['PK-2026-004', 'CUST-005', 'General Waste', '2026-04-20', '10:15:00', 'completed', 0, 0, '17 Spintex Road, Accra', 'DRV-002', 'ZONE-AC-02', 'PK-2026-004'],
-    );
-
-    await connection.query(
-      `
-        INSERT INTO driver_assignments (pickup_request_id, driver_id, assigned_by_user_id, status)
-        SELECT pr.id, d.id, u.id, 'active'
-        FROM pickup_requests pr
-        JOIN drivers d ON d.driver_code = 'DRV-002'
-        JOIN users u ON u.username = 'admin'
-        WHERE pr.pickup_code = 'PK-2026-002'
-          AND NOT EXISTS (
-            SELECT 1
-            FROM driver_assignments da
-            WHERE da.pickup_request_id = pr.id
-              AND da.driver_id = d.id
-              AND da.status = 'active'
-          );
-      `,
-    );
-
     await migrateSubscriptionPricing(connection);
+    await migrateStandardBinPlan(connection);
     await migrateBillingAccounts(connection);
     await migrateSmsNotifications(connection);
     await migrateSmsCampaigns(connection);
     await migrateFleetOperations(connection);
     await migrateFuelRegister(connection);
     await migrateCustomerPayments(connection);
+    await require('./migrations/paymentCorrections')(connection);
+    await migrateCustomerPortal(connection);
+    await migrateCustomerRates(connection);
+    await require('./migrations/zoneCustomerTags')(connection);
+    await retireLegacyPlans(connection);
+    await consolidateLegacyStandardPlans(connection);
     console.log(`Database ready: ${DB_DATABASE}`);
     console.log('Tables ensured: users, activity_logs, zones, plans, customers, collection_routes, drivers, pickup_requests, driver_assignments');
     console.log('Default login: admin / admin123');

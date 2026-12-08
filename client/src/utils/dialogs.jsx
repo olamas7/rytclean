@@ -1,4 +1,4 @@
-import React, { forwardRef } from 'react';
+import React, { forwardRef, useId } from 'react';
 import PropTypes from 'prop-types';
 import {
     Dialog,
@@ -35,8 +35,9 @@ const TransitionDown = forwardRef(function Transition(props, ref) {
  */
 export const FullscreenDialog = ({ open, onClose, title, children, topColor }) => {
     const theme = useTheme();
+    const titleId = useId();
     return (
-        <Dialog fullScreen open={open} onClose={onClose} TransitionComponent={TransitionUp} scroll="vertical">
+        <Dialog fullScreen open={open} onClose={onClose} aria-labelledby={titleId} TransitionComponent={TransitionUp}>
             <AppBar
                 sx={{
                     position: 'relative',
@@ -45,7 +46,7 @@ export const FullscreenDialog = ({ open, onClose, title, children, topColor }) =
             >
                 <Toolbar>
                     {/* Title (Centered) */}
-                    <Typography variant="h3" sx={{ flexGrow: 1, textAlign: 'center', fontWeight: 'bold', fontSize: '16', color: 'white' }}>
+                    <Typography id={titleId} variant="h3" sx={{ flexGrow: 1, textAlign: 'center', fontWeight: 'bold', fontSize: '16', color: 'white' }}>
                         {title}
                     </Typography>
 

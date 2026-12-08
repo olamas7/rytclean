@@ -11,7 +11,9 @@ export default function SmsNotifications() {
     return <Box sx={{ p: { xs: 1, md: 2 } }}>
         <PageHeader title="SMS Notifications" description="Send customer announcements and review automatic, bulk and test notifications." />
         {!allowed ? <Box role="alert">Manager or administrator access is required.</Box> : <>
-            <Tabs value={tab} onChange={(_, value) => setParams({ tab: value })} aria-label="SMS notification sections" variant="scrollable" scrollButtons="auto" sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
+            <Tabs value={tab} onChange={(_, value) => {
+                const next = new URLSearchParams(params); next.set('tab', value); setParams(next);
+            }} aria-label="SMS notification sections" variant="scrollable" scrollButtons="auto" sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
                 <Tab value="bulk" label="Bulk SMS" id="sms-bulk-tab" aria-controls="sms-bulk-panel" />
                 <Tab value="history" label="Notification History" id="sms-history-tab" aria-controls="sms-history-panel" />
             </Tabs>

@@ -1,10 +1,61 @@
 const express = require("express");
 const router = express.Router();
-const { runQuery } = require("../db");
+const { runQuery, withTransaction } = require("../db");
+const { audit, fail } = require("../services/billingAccounts");
 const verifyJWT = require("../middleware/verifyJWT");
+const { hashPassword } = require("../utils/passwords");
+const { randomBytes } = require("crypto");
+const { zoneBoundary } = require("../services/fleetGeometry");
+const {
+  normalizeAbbreviation,
+  abbreviationError,
+  duplicateAbbreviation,
+} = require("../utils/zoneCustomerTags");
+const {
+  effectiveMenuAccess,
+  validateMenuAccess,
+} = require("../utils/staffMenuAccess");
 
 router.use(verifyJWT);
+// Customer logins must never reach legacy all-customer/staff/photo APIs.
+router.use(async (req, res, next) => {
+  const roles = [
+    "Admin",
+    "Super Admin",
+    "Manager",
+    "Driver",
+    "Supervisor",
+    "Accountant",
+    "Support",
+    "Staff",
+  ];
+  if (!roles.includes(req.user?.role))
+    return res
+      .status(403)
+      .json({ code: 2, message: "Staff access is required." });
+  const [error, users] = await runQuery(
+    "SELECT role, status FROM users WHERE id = ?",
+    [req.user.user_id],
+  );
+  if (error)
+    return res
+      .status(500)
+      .json({ code: 2, message: "Unable to verify staff access." });
+  if (
+    !users[0] ||
+    Number(users[0].status) !== 1 ||
+    !roles.includes(users[0].role)
+  )
+    return res
+      .status(403)
+      .json({ code: 2, message: "Active staff access is required." });
+  req.staffRole = users[0].role;
+  next();
+});
 router.use(require("./customers"));
+router.use(require("./enumerationReports"));
+router.use(require("./enumeration"));
+router.use(require("./fieldWork"));
 router.use(require("./clientCategories"));
 router.use(require("./plans"));
 router.use(require("./billingSettings"));
@@ -21,7 +72,8 @@ router.use((req, res, next) => {
   if (
     req.method !== "GET" &&
     /^\/users(\/|$)/.test(req.path) &&
-    !["Admin", "Super Admin"].includes(req.user?.role)
+    (!["Admin", "Super Admin"].includes(req.user?.role) ||
+      !["Admin", "Super Admin"].includes(req.staffRole))
   )
     return res
       .status(403)
@@ -46,8 +98,18 @@ const ROLE_BY_WORK_TITLE = {
   support: "Support",
   other: "Staff",
 };
+const validateStaffPhone = (value) => {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return null;
+  if (typeof value !== "string" || !/^\d{10}$/.test(value))
+    throw fail("Staff phone must contain exactly 10 digits, or be left blank.");
+  return value;
+};
 
 router.get("/users", async (req, res) => {
+  const includeMenuAccess =
+    ["Admin", "Super Admin"].includes(req.user.role) &&
+    ["Admin", "Super Admin"].includes(req.staffRole);
   const workTitle = String(req.query.workTitle || "").toLowerCase();
   const withoutDriver = String(req.query.withoutDriver || "") === "1";
 
@@ -55,7 +117,7 @@ router.get("/users", async (req, res) => {
     return res.json({ code: 2, message: "Invalid work title filter." });
   }
 
-  const whereParts = [];
+  const whereParts = ["u.role <> 'Customer'"];
   const params = [];
 
   if (workTitle) {
@@ -81,9 +143,14 @@ router.get("/users", async (req, res) => {
         u.username,
         u.role,
         u.work_title AS workTitle,
+        ${includeMenuAccess ? "u.menu_access AS menuAccess, u.staff_phone AS staffPhone," : ""}
         u.status,
         u.created_at,
         u.updated_at,
+        u.created_by_user_id AS createdByUserId,
+        creator.fullname AS createdByName,
+        u.updated_by_user_id AS updatedByUserId,
+        editor.fullname AS updatedByName,
         d.driver_code AS driverCode,
         d.phone,
         d.vehicle_number AS vehicleNumber,
@@ -94,6 +161,8 @@ router.get("/users", async (req, res) => {
       FROM users u
       LEFT JOIN drivers d ON d.user_id = u.id
       LEFT JOIN zones z ON z.id = d.zone_id
+      LEFT JOIN users creator ON creator.id = u.created_by_user_id
+      LEFT JOIN users editor ON editor.id = u.updated_by_user_id
       ${where}
       ORDER BY u.created_at DESC
     `,
@@ -104,7 +173,16 @@ router.get("/users", async (req, res) => {
     return res.status(500).json({ code: 2, message: "Unable to load users." });
   }
 
-  return res.json({ code: 1, data: rows, message: "Users loaded." });
+  return res.json({
+    code: 1,
+    data: includeMenuAccess
+      ? rows.map((row) => ({
+          ...row,
+          menuAccess: effectiveMenuAccess(row.menuAccess, row.role),
+        }))
+      : rows,
+    message: "Users loaded.",
+  });
 });
 
 router.post("/users", async (req, res) => {
@@ -127,26 +205,44 @@ router.post("/users", async (req, res) => {
     return res.json({ code: 2, message: "Invalid work title selected." });
   }
 
-  const [insertUserErr, userResult] = await runQuery(
-    `
-      INSERT INTO users (fullname, username, password, role, work_title, status)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `,
-    [
-      fullname.trim(),
-      username.trim(),
-      password,
-      ROLE_BY_WORK_TITLE[normalizedWorkTitle],
-      normalizedWorkTitle,
-      normalizedStatus,
-    ],
-  );
-
-  if (insertUserErr) {
+  let userResult;
+  try {
+    const role = ROLE_BY_WORK_TITLE[normalizedWorkTitle];
+    const menuAccess = validateMenuAccess(req.body.menuAccess, role);
+    const staffPhone = validateStaffPhone(req.body.staffPhone);
+    const passwordHash = await hashPassword(password);
+    userResult = await withTransaction(async (connection) => {
+      const [result] = await connection.query(
+        `INSERT INTO users (fullname, username, password, role, work_title, status, created_by_user_id, menu_access, staff_phone)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          fullname.trim(),
+          username.trim(),
+          passwordHash,
+          role,
+          normalizedWorkTitle,
+          normalizedStatus,
+          req.user.user_id,
+          menuAccess ?? null,
+          staffPhone ?? null,
+        ],
+      );
+      await audit(connection, req.user.user_id, "CREATE_STAFF_USER", {
+        userId: result.insertId,
+        menuAccessConfigured: menuAccess !== undefined,
+      });
+      return result;
+    });
+  } catch (insertUserErr) {
     if (insertUserErr.code === "ER_DUP_ENTRY") {
       return res.json({ code: 2, message: "Username already exists." });
     }
-    return res.status(500).json({ code: 2, message: "Unable to create user." });
+    return res.status(insertUserErr.status || 500).json({
+      code: 2,
+      message: insertUserErr.status
+        ? insertUserErr.message
+        : "Unable to create user.",
+    });
   }
 
   return res.json({
@@ -180,56 +276,76 @@ router.patch("/users/:id", async (req, res) => {
     return res.json({ code: 2, message: "Invalid work title selected." });
   }
 
-  const [existingErr, existingRows] = await runQuery(
-    `
-      SELECT u.id, u.work_title, d.id AS driverProfileId
-      FROM users u
-      LEFT JOIN drivers d ON d.user_id = u.id
-      WHERE u.id = ?
-      LIMIT 1
-    `,
-    [userId],
-  );
-
-  if (existingErr) {
-    return res
-      .status(500)
-      .json({ code: 2, message: "Unable to validate user." });
-  }
-  if (!existingRows.length) {
-    return res.json({ code: 2, message: "Selected user does not exist." });
-  }
-
-  const existing = existingRows[0];
-  if (
-    existing.driverProfileId &&
-    ["driver", "supervisor"].includes(existing.work_title) &&
-    normalizedWorkTitle !== "driver"
-  ) {
-    return res.json({
-      code: 2,
-      message:
-        "This user has a driver profile. Update/remove driver profile before changing work title.",
+  try {
+    await withTransaction(async (connection) => {
+      const [existingRows] = await connection.query(
+        "SELECT work_title, role FROM users WHERE id = ? AND role <> ? FOR UPDATE",
+        [userId, "Customer"],
+      );
+      const existing = existingRows[0];
+      if (!existing) throw fail("Selected staff user does not exist.");
+      const sameRole =
+        normalizedWorkTitle ===
+        (existing.work_title === "supervisor" ? "driver" : existing.work_title);
+      const role = sameRole
+        ? existing.role
+        : ROLE_BY_WORK_TITLE[normalizedWorkTitle];
+      if (existing.role === "Super Admin" && req.staffRole !== "Super Admin")
+        throw fail("Only a Super Admin can edit this account.", 403);
+      if (
+        userId === Number(req.user.user_id) &&
+        (role !== existing.role || !normalizedStatus)
+      ) {
+        throw fail(
+          "You cannot change your own role or deactivate your own account.",
+        );
+      }
+      const menuAccess = validateMenuAccess(req.body.menuAccess, role);
+      const staffPhone = validateStaffPhone(req.body.staffPhone);
+      if (
+        ["driver", "supervisor"].includes(existing.work_title) &&
+        normalizedWorkTitle !== "driver"
+      ) {
+        const [profiles] = await connection.query(
+          "SELECT id FROM drivers WHERE user_id = ?",
+          [userId],
+        );
+        if (profiles.length)
+          throw fail(
+            "This user has a driver profile. Update/remove driver profile before changing work title.",
+          );
+      }
+      await connection.query(
+        `UPDATE users SET fullname = ?, username = ?, role = ?, work_title = ?, status = ?, updated_by_user_id = ?,
+        menu_access = CASE WHEN ? THEN ? ELSE menu_access END,
+        staff_phone = CASE WHEN ? THEN ? ELSE staff_phone END
+        WHERE id = ?`,
+        [
+          fullname.trim(),
+          username.trim(),
+          role,
+          sameRole ? existing.work_title : normalizedWorkTitle,
+          normalizedStatus,
+          req.user.user_id,
+          menuAccess !== undefined,
+          menuAccess ?? null,
+          staffPhone !== undefined,
+          staffPhone ?? null,
+          userId,
+        ],
+      );
+      await audit(connection, req.user.user_id, "UPDATE_STAFF_USER", {
+        userId,
+        ...(menuAccess !== undefined && {
+          menuAccess: effectiveMenuAccess(menuAccess, role),
+        }),
+      });
     });
-  }
-
-  const [updateErr] = await runQuery(
-    `
-      UPDATE users
-      SET fullname = ?, username = ?, role = ?, work_title = ?, status = ?
-      WHERE id = ?
-    `,
-    [
-      fullname.trim(),
-      username.trim(),
-      ROLE_BY_WORK_TITLE[normalizedWorkTitle],
-      normalizedWorkTitle,
-      normalizedStatus,
-      userId,
-    ],
-  );
-
-  if (updateErr) {
+  } catch (updateErr) {
+    if (updateErr.status === 400)
+      return res.json({ code: 2, message: updateErr.message });
+    if (updateErr.status === 403)
+      return res.status(403).json({ code: 2, message: updateErr.message });
     if (updateErr.code === "ER_DUP_ENTRY") {
       return res.json({ code: 2, message: "Username already exists." });
     }
@@ -246,7 +362,7 @@ router.patch("/users/:id", async (req, res) => {
 router.get("/zones", async (req, res) => {
   const [err, rows] = await runQuery(
     `
-      SELECT id, zone_code, name, city, coverage_area, status, boundary_geojson, center_lat, center_lng, created_at, updated_at
+      SELECT id, zone_code, abbreviation, name, city, coverage_area, status, boundary_geojson, center_lat, center_lng, created_at, updated_at
       FROM zones
       ORDER BY created_at DESC
     `,
@@ -261,94 +377,86 @@ router.get("/zones", async (req, res) => {
 
 router.post("/zones", async (req, res) => {
   const {
-    zoneCode,
     name,
     city,
+    abbreviation: rawAbbreviation,
     coverageArea = "",
     status = "active",
     boundaryGeoJson = null,
-  } = req.body;
-
-  if (!zoneCode || !name || !city) {
-    return res.json({
-      code: 2,
-      message: "Zone code, name, and city are required.",
-    });
-  }
+  } = req.body || {};
 
   if (
-    !boundaryGeoJson ||
-    boundaryGeoJson.type !== "Polygon" ||
-    !Array.isArray(boundaryGeoJson.coordinates)
+    typeof name !== "string" ||
+    !name.trim() ||
+    name.trim().length > 150 ||
+    typeof city !== "string" ||
+    !city.trim() ||
+    city.trim().length > 120 ||
+    typeof coverageArea !== "string" ||
+    coverageArea.trim().length > 255
   ) {
-    return res.json({ code: 2, message: "Zone boundary polygon is required." });
-  }
-
-  const ring = boundaryGeoJson.coordinates[0] || [];
-  if (!Array.isArray(ring) || ring.length < 4) {
-    return res.json({
+    return res.status(400).json({
       code: 2,
-      message: "Zone boundary must have at least 3 points.",
+      message:
+        "Enter a valid zone name and city. Coverage area is optional (up to 255 characters).",
     });
   }
-
-  const points = ring.slice(0, -1);
-  if (points.length < 3) {
-    return res.json({
-      code: 2,
-      message: "Zone boundary must have at least 3 unique points.",
-    });
-  }
-
-  const center = points.reduce(
-    (acc, point) => {
-      const [lng, lat] = point;
-      return {
-        lat: acc.lat + Number(lat),
-        lng: acc.lng + Number(lng),
-      };
-    },
-    { lat: 0, lng: 0 },
-  );
-  const centerLat = center.lat / points.length;
-  const centerLng = center.lng / points.length;
-
-  if (!["active", "inactive"].includes(String(status).toLowerCase())) {
-    return res.json({
+  if (!["active", "inactive"].includes(status)) {
+    return res.status(400).json({
       code: 2,
       message: "Zone status must be active or inactive.",
     });
   }
-
-  const [insertErr] = await runQuery(
-    `
-      INSERT INTO zones (zone_code, name, city, coverage_area, status, boundary_geojson, center_lat, center_lng)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `,
-    [
-      zoneCode.trim(),
-      name.trim(),
-      city.trim(),
-      coverageArea.trim(),
-      status.toLowerCase(),
-      JSON.stringify(boundaryGeoJson),
-      centerLat,
-      centerLng,
-    ],
-  );
-
-  if (insertErr) {
-    if (insertErr.code === "ER_DUP_ENTRY") {
-      return res.json({ code: 2, message: "Zone code already exists." });
-    }
-    return res.status(500).json({ code: 2, message: "Unable to create zone." });
+  if (!["Admin", "Super Admin", "Manager"].includes(req.staffRole)) {
+    return res
+      .status(403)
+      .json({ code: 2, message: "Manager access is required." });
   }
-
-  return res.json({
-    code: 1,
-    data: null,
-    message: "Zone created successfully.",
-  });
+  const abbreviation = normalizeAbbreviation(rawAbbreviation);
+  if (!abbreviation)
+    return res.status(400).json({ code: 2, message: abbreviationError });
+  let geometry;
+  try {
+    geometry = zoneBoundary(boundaryGeoJson);
+  } catch (error) {
+    return res.status(400).json({ code: 2, message: error.message });
+  }
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const zoneCode = `ZN-${randomBytes(4).toString("hex").toUpperCase()}`;
+    const [error, result] = await runQuery(
+      `INSERT INTO zones (zone_code, abbreviation, name, city, coverage_area, status, boundary_geojson, center_lat, center_lng)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        zoneCode,
+        abbreviation,
+        name.trim(),
+        city.trim(),
+        coverageArea.trim(),
+        status,
+        ...geometry,
+      ],
+    );
+    if (!error)
+      return res.json({
+        code: 1,
+        data: { id: result.insertId, zoneCode, abbreviation },
+        message: `Zone ${abbreviation} created.`,
+      });
+    if (duplicateAbbreviation(error))
+      return res
+        .status(409)
+        .json({
+          code: 2,
+          message: "This zone abbreviation is already in use.",
+        });
+    if (error.code !== "ER_DUP_ENTRY")
+      return res
+        .status(500)
+        .json({ code: 2, message: "Unable to create zone." });
+  }
+  return res
+    .status(503)
+    .json({ code: 2, message: "Unable to allocate a zone code. Try again." });
 });
 
 router.get("/routes", async (req, res) => {
@@ -553,13 +661,11 @@ router.post("/drivers", async (req, res) => {
     !/^\d{10}$/.test(String(phone)) ||
     !/^[A-Za-z0-9_-]{1,40}$/.test(String(driverCode))
   )
-    return res
-      .status(400)
-      .json({
-        code: 2,
-        message:
-          "Use a ten-digit phone and driver code of up to 40 letters, numbers, hyphens or underscores.",
-      });
+    return res.status(400).json({
+      code: 2,
+      message:
+        "Use a ten-digit phone and driver code of up to 40 letters, numbers, hyphens or underscores.",
+    });
 
   if (
     !["available", "on-route", "off-duty", "inactive"].includes(

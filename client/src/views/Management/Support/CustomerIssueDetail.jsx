@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Box, Button, Grid, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Grid, Paper, Stack, Typography } from '@mui/material';
 import Timeline from '@mui/lab/Timeline';
 import TimelineItem from '@mui/lab/TimelineItem';
 import TimelineSeparator from '@mui/lab/TimelineSeparator';
@@ -14,7 +14,7 @@ const CustomerIssueDetail = () => {
     const [ticket, setTicket] = useState(null);
     const [complaint, setComplaint] = useState(null);
     const [customer, setCustomer] = useState(null);
-    const [resolutionStatus, setResolutionStatus] = useState('open');
+    const resolutionStatus = ticket?.status || 'Not recorded';
 
     useEffect(() => {
         const loadData = async () => {
@@ -31,7 +31,6 @@ const CustomerIssueDetail = () => {
             setTicket(selectedTicket);
             setComplaint(selectedComplaint);
             setCustomer(selectedCustomer);
-            setResolutionStatus(selectedTicket?.status || 'open');
         };
 
         loadData();
@@ -47,14 +46,8 @@ const CustomerIssueDetail = () => {
     );
 
     return (
-        <Box sx={{ p: { xs: 1, md: 2 } }}>
-            <Typography variant="h2" sx={{ mb: 0.5 }}>
-                Customer Issue Detail
-            </Typography>
-            <Typography variant="subtitle1" color="text.secondary" sx={{ mb: 3 }}>
-                Detailed ticket view with issue timeline and internal handling notes.
-            </Typography>
-
+        <Box>
+            <Alert severity="info" sx={{ mb: 2 }}>Sample complaint only. Use Ticket Management to review and resolve actual collection issues.</Alert>
             <Grid container spacing={2.5}>
                 <Grid item xs={12} md={7}>
                     <Paper sx={{ p: 2.5, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
@@ -69,15 +62,6 @@ const CustomerIssueDetail = () => {
                         </Stack>
                     </Paper>
 
-                    <Paper sx={{ p: 2.5, mt: 2.5, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
-                        <Typography variant="h4" sx={{ mb: 1.5 }}>
-                            Internal Notes
-                        </Typography>
-                        <TextField fullWidth multiline minRows={4} placeholder="Add internal notes for support team." />
-                        <Button variant="contained" sx={{ mt: 1.5 }}>
-                            Save Notes
-                        </Button>
-                    </Paper>
                 </Grid>
 
                 <Grid item xs={12} md={5}>
@@ -85,11 +69,7 @@ const CustomerIssueDetail = () => {
                         <Typography variant="h4" sx={{ mb: 1.5 }}>
                             Resolution Status
                         </Typography>
-                        <TextField select fullWidth value={resolutionStatus} onChange={(event) => setResolutionStatus(event.target.value)}>
-                            <MenuItem value="open">Open</MenuItem>
-                            <MenuItem value="in progress">In Progress</MenuItem>
-                            <MenuItem value="resolved">Resolved</MenuItem>
-                        </TextField>
+                        <Typography variant="body2" sx={{ textTransform: 'capitalize' }}>{resolutionStatus}</Typography>
                     </Paper>
 
                     <Paper sx={{ p: 2.5, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>

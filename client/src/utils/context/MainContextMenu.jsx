@@ -1,53 +1,30 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { getPermissions } from 'routes/checkAuth/getPermissions';
-import { jwtDecode } from 'jwt-decode';
+import React, { createContext, useCallback, useContext, useState, useEffect } from 'react';
+import PropTypes from 'prop-types';
+import { getPermissions } from '../../routes/checkAuth/getPermissions';
 
-const MainContext = createContext();
+export const MainContext = createContext();
 
 export const MainProvider = ({ children }) => {
-  const [permissions, setPermissions] = useState([]);
-  const [userId, setUserId] = useState(null);
+  const [access, setAccess] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
-    const fetchUserData = async () => {
-      const token = localStorage.getItem('token');
-      if (token) {
-        try {
-          const decoded = jwtDecode(token);
-          setUserId(decoded.user_id || decoded.id || null);
-
-          if (decoded.roles) {
-            if (typeof decoded.roles === 'string') {
-              const rolesArray = decoded.roles.split(',').map((role) => role.trim());
-              setPermissions(rolesArray);
-            } else if (Array.isArray(decoded.roles)) {
-              setPermissions(decoded.roles);
-            }
-          } else {
-            // Fallback for other user types if not in token
-            const perms = await getPermissions();
-            if (perms && perms.permissions) {
-              const rolesArray = String(perms.permissions)
-                .split(',')
-                .map((role) => role.trim());
-              setPermissions(rolesArray);
-            } else {
-              setPermissions([]);
-            }
-          }
-        } catch (error) {
-          console.error('Error processing token or fetching permissions:', error);
-          setPermissions([]);
-          setUserId(null);
-        }
-      }
-      setLoading(false);
-    };
-    fetchUserData();
+  const refresh = useCallback(async () => {
+    try {
+      const data = await getPermissions();
+      if (!data || (data.menuAccess !== null && !Array.isArray(data.menuAccess))) throw new Error('Unable to load menu access.');
+      setAccess(data);
+      setError('');
+    } catch (err) {
+      setAccess(null);
+      setError(err.message);
+    } finally { setLoading(false); }
   }, []);
+  useEffect(() => { refresh(); }, [refresh]);
 
-  return <MainContext.Provider value={{ permissions, userId, loading }}>{children}</MainContext.Provider>;
+  return <MainContext.Provider value={{ permissions: access?.permissions || [], userId: access?.user_id, role: access?.role,
+    menuAccess: access ? access.menuAccess : [], loading, error, refresh }}>{children}</MainContext.Provider>;
 };
+MainProvider.propTypes = { children: PropTypes.node.isRequired };
 
 export const useMainContext = () => useContext(MainContext);

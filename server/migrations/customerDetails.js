@@ -9,7 +9,7 @@ async function migrateCustomerDetails(connection) {
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     )
   `);
-  for (const name of ['Commercial', 'Household']) {
+  for (const name of ['Commercial', 'Household', 'Individual', 'School']) {
     await connection.query(
       'INSERT INTO client_categories (name) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM client_categories WHERE name = ?)',
       [name, name],
@@ -17,10 +17,13 @@ async function migrateCustomerDetails(connection) {
   }
 
   const [columns] = await connection.query(
-    'SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+    'SELECT COLUMN_NAME AS name, IS_NULLABLE AS nullable FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
     ['customers'],
   );
   const existing = new Set(columns.map((column) => column.name));
+  if (columns.some((column) => column.name === 'zone_code' && column.nullable === 'NO')) {
+    await connection.query('ALTER TABLE customers MODIFY zone_code VARCHAR(40) NULL');
+  }
   const additions = {
     category_id: 'INT NULL',
     joined_date: 'DATE NULL',

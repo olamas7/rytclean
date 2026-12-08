@@ -1,13 +1,14 @@
-import { appRoutes } from './appRoutes';
+import { appRoutes, workspaceRoutes } from './appRoutes';
+import { APP_NAME } from './branding';
 
 export const customerPages = [
     { path: appRoutes.customer.dashboard, title: 'Customer Dashboard', section: 'Customer Portal' },
-    { path: appRoutes.customer.subscription, title: 'Subscription / Plans', section: 'Customer Portal' },
+    { path: appRoutes.customer.subscription, title: 'My Subscription', section: 'Customer Portal' },
     { path: appRoutes.customer.bookPickup, title: 'Book Pickup', section: 'Customer Portal' },
     { path: appRoutes.customer.tracking, title: 'Pickup Tracking', section: 'Customer Portal' },
-    { path: appRoutes.customer.payments, title: 'Payments', section: 'Customer Portal' },
+    { path: appRoutes.customer.payments, title: 'My Payments & Balance', section: 'Customer Portal' },
     { path: appRoutes.customer.complaints, title: 'Complaints / Support', section: 'Customer Portal' },
-    { path: appRoutes.customer.profile, title: 'Profile', section: 'Customer Portal' }
+    { path: appRoutes.customer.profile, title: 'My Profile', section: 'Customer Portal' }
 ];
 
 export const managementPages = [
@@ -20,7 +21,10 @@ export const managementPages = [
     { path: appRoutes.management.admin.assignments, title: 'Driver Assignment', section: 'Manager' },
     { path: appRoutes.management.admin.routes, title: 'Zones and Routes', section: 'Manager' },
     { path: appRoutes.management.admin.complaints, title: 'Complaints Overview', section: 'Manager' },
-    { path: appRoutes.management.admin.reports, title: 'Reports Overview', section: 'Manager' },
+    { path: appRoutes.management.admin.reports, title: 'Reports', section: 'Manager' },
+    { path: appRoutes.management.admin.enumeration, title: 'Enumeration Visits', section: 'Management' },
+    { path: appRoutes.management.admin.enumerationReview, title: 'Enumeration Review', section: 'Manager' },
+    { path: appRoutes.management.admin.fieldOperations, title: 'Operations: Field Tracking', section: 'Manager' },
     { path: appRoutes.management.driver.dashboard, title: 'Driver Dashboard', section: 'Driver' },
     { path: appRoutes.management.driver.assignedPickups, title: 'Assigned Pickups', section: 'Driver' },
     { path: appRoutes.management.driver.pickupDetail, title: 'Pickup Detail', section: 'Driver' },
@@ -29,8 +33,9 @@ export const managementPages = [
     { path: appRoutes.management.accountant.payments, title: 'Payments Management', section: 'Accountant' },
     { path: appRoutes.management.accountant.invoices, title: 'Invoices', section: 'Accountant' },
     { path: appRoutes.management.accountant.fuel, title: 'Fuel & Cheques', section: 'Accountant' },
+    { path: appRoutes.management.admin.planRequests, title: 'Plan Change Requests', section: 'Manager' },
     { path: appRoutes.management.accountant.reports, title: 'Financial Reports', section: 'Accountant' },
-    { path: appRoutes.management.support.dashboard, title: 'Support Dashboard', section: 'Support' },
+    { path: appRoutes.management.support.dashboard, title: 'Support', section: 'Support' },
     { path: appRoutes.management.support.tickets, title: 'Ticket Management', section: 'Support' },
     { path: appRoutes.management.support.issueDetail, title: 'Customer Issue Detail', section: 'Support' },
     { path: appRoutes.management.supervisor.dashboard, title: 'Driver Dashboard & Monitoring', section: 'Driver' },
@@ -44,3 +49,21 @@ export const adminPages = [
 ];
 
 export const allAppPages = [...customerPages, ...managementPages, ...adminPages];
+
+const titleByPath = new Map([
+    ...allAppPages.map(({ path, title }) => [path, title]),
+    [workspaceRoutes.customer, 'Customer Portal'],
+    [workspaceRoutes.manager, 'Manager'],
+    [workspaceRoutes.driver, 'Supervisor / Driver'],
+    [workspaceRoutes.accountant, 'Accountant'],
+    [workspaceRoutes.admin, 'Admin'],
+    ['/login', 'Sign In'],
+    ['/pay', 'Customer Payment'],
+    ['/customer/activate', 'Activate Customer Account'],
+    ['/unauthorized', 'Access Denied']
+]);
+
+export const getDocumentTitle = (pathname) => {
+    const title = titleByPath.get(pathname.replace(/\/+$/, '').toLowerCase());
+    return title ? `${title} | ${APP_NAME}` : APP_NAME;
+};

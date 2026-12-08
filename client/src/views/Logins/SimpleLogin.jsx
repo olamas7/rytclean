@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useForm, FormProvider } from 'react-hook-form';
 import { 
     Typography, 
@@ -13,7 +13,8 @@ import { SnackError, SnackSuccess } from 'utils/Snackbars';
 import Axios from 'axios';
 import { LdButton } from 'utils/myButtons';
 import { APP_NAME } from 'constants/branding';
-import { defaultRoute } from 'constants/appRoutes';
+import { roleDefaultRoute } from 'constants/appRoutes';
+import RequiredPasswordChange from './RequiredPasswordChange';
 import { 
     PersonOutline, 
     LockOutlined, 
@@ -24,58 +25,69 @@ import {
 
 export default function SimpleLogin() {
   const methods = useForm();
-  const { handleSubmit, control } = methods;
+  const { handleSubmit, control, reset } = methods;
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [changeToken, setChangeToken] = useState('');
+  const submitting = useRef(false);
   
   // Snackbars
   const [snackMessage, setSnackMessage] = useState('');
   const [openError, setOpenError] = useState(false);
   const [openSuccess, setOpenSuccess] = useState(false);
 
-  const onSubmit = async (data) => {
-    setLoading(true);
+  const reportError = (message) => {
+    setSnackMessage(message);
+    setOpenError(true);
+  };
+  const finishSignIn = ({ token, user }) => {
+    localStorage.setItem('token', token);
+    localStorage.setItem('userMID', user.id);
+    localStorage.setItem('admin_user', user.username);
+    localStorage.setItem('userMName', user.fullname);
+    localStorage.setItem('admin_role', user.role);
+    setChangeToken('');
+    setSnackMessage('Login successful. Redirecting...');
+    setOpenSuccess(true);
+    window.location.replace(roleDefaultRoute(user.role));
+  };
+  const submit = async (work, apply) => {
+    if (submitting.current) return;
+    submitting.current = true; setLoading(true); setOpenError(false);
     try {
-      const res = await Axios.post('/api/login', { 
-          username: data.username, 
-          password: data.password 
-      });
-
-      if (res.data.code === 1) {
-        localStorage.setItem('token', res.data.token);
-        localStorage.setItem('userMID', res.data.user.id);
-        localStorage.setItem('admin_user', res.data.user.username);
-        localStorage.setItem('userMName', res.data.user.fullname);
-        localStorage.setItem('admin_role', res.data.user.role);
-        setSnackMessage('Login successful. Redirecting...');
-        setOpenSuccess(true);
-        setTimeout(() => {
-          window.location.href = defaultRoute;
-        }, 700);
-      } else {
-        setSnackMessage(res.data.message || 'Invalid Credentials.');
-        setOpenError(true);
-        setLoading(false);
-      }
+      const { data } = await work();
+      if (data.code === 1) apply(data);
+      else reportError(data.message || 'Unable to sign in.');
     } catch (err) {
-      setSnackMessage('Network error. Please try again.');
-      setOpenError(true);
-      setLoading(false);
+      if (err.response?.status === 401) setChangeToken('');
+      reportError(err.response?.data?.message || 'Unable to complete the request. Please try again.');
+    } finally {
+      submitting.current = false; setLoading(false);
     }
   };
+  const onSubmit = (data) => submit(() => Axios.post('/api/login', { username: data.username, password: data.password }), (result) => {
+    if (!result.passwordChangeRequired) { finishSignIn(result); return; }
+    ['token', 'userMID', 'admin_user', 'userMName', 'admin_role'].forEach((key) => localStorage.removeItem(key));
+    reset({ username: data.username, password: '' });
+    setShowPassword(false);
+    setChangeToken(result.changeToken);
+  });
+  const changePassword = (values) => submit(() => Axios.post('/api/login/change-required-password', values, {
+    headers: { 'x-access-token': changeToken }
+  }), finishSignIn);
 
   return (
     <Box>
       <SnackError message={snackMessage} open={openError} setOpen={setOpenError} />
       <SnackSuccess message={snackMessage} open={openSuccess} setOpen={setOpenSuccess} />
 
-      <FormProvider {...methods}>
+      {changeToken ? <RequiredPasswordChange onSubmit={changePassword} loading={loading} onCancel={() => { setChangeToken(''); setOpenError(false); }} /> : <FormProvider {...methods}>
         <Box sx={{ mb: 4 }}>
           <Typography variant="h2" sx={{ fontWeight: 800, mb: 1, color: 'primary.main' }}>
-            Welcome Back
+            Sign in to {APP_NAME}
           </Typography>
           <Typography variant="body1" color="text.secondary">
-            Sign in to continue to {APP_NAME}.
+            Access your waste collection account or staff workspace.
           </Typography>
         </Box>
 
@@ -83,8 +95,9 @@ export default function SimpleLogin() {
           <Stack spacing={3}>
             <RHFTextField
               name="username"
-              label="Username"
-              placeholder="Enter your username"
+              label="Username / Customer ID"
+              autoComplete="username"
+              placeholder="Enter your username or customer ID"
               fullWidth
               control={control}
               rules={{ required: 'Username is required' }}
@@ -99,6 +112,7 @@ export default function SimpleLogin() {
             <RHFTextField
               name="password"
               label="Password"
+              autoComplete="current-password"
               placeholder="Enter your password"
               fullWidth
               type={showPassword ? 'text' : 'password'}
@@ -112,7 +126,7 @@ export default function SimpleLogin() {
                 ),
                 endAdornment: (
                   <InputAdornment position="end">
-                    <IconButton onClick={() => setShowPassword(!showPassword)} edge="end">
+                  <IconButton onClick={() => setShowPassword(!showPassword)} edge="end" aria-label={showPassword ? 'Hide password' : 'Show password'}>
                       {showPassword ? <VisibilityOff color="primary" /> : <Visibility color="primary" />}
                     </IconButton>
                   </InputAdornment>
@@ -148,7 +162,7 @@ export default function SimpleLogin() {
             </Divider>
           </Stack>
         </form>
-      </FormProvider>
+      </FormProvider>}
     </Box>
   );
 }

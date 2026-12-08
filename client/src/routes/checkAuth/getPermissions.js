@@ -17,8 +17,5 @@ export const getPermissions = async () => {
       return res.data;
     }
     return null;
-  } catch (error) {
-    console.error('Error fetching user permissions:', error);
-    return null;
-  }
+  } catch (error) { throw new Error(error.response?.data?.message || 'Unable to load menu access.'); }
 };

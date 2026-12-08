@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Box, CircularProgress, Grid, Paper, Typography } from '@mui/material';
+import { Alert, Box, CircularProgress, Grid, Paper, Typography } from '@mui/material';
 import { getComplaints, getTickets } from 'services/mockApi';
 
 const cardStyle = {
@@ -56,14 +56,8 @@ const SupportDashboard = () => {
     }
 
     return (
-        <Box sx={{ p: { xs: 1, md: 2 } }}>
-            <Typography variant="h2" sx={{ mb: 0.5 }}>
-                Support Dashboard
-            </Typography>
-            <Typography variant="subtitle1" color="text.secondary" sx={{ mb: 3 }}>
-                Ticket workload overview and latest complaints.
-            </Typography>
-
+        <>
+            <Alert severity="info" sx={{ mb: 2 }}>Sample activity only. Open Ticket Management to review real collection complaints.</Alert>
             <Grid container spacing={2.5}>
                 {summary.map((item) => (
                     <Grid item xs={12} md={4} key={item.label}>
@@ -89,7 +83,7 @@ const SupportDashboard = () => {
                     </Paper>
                 </Grid>
             </Grid>
-        </Box>
+        </>
     );
 };
 

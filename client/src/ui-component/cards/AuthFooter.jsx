@@ -1,19 +1,11 @@
-// material-ui
-import Link from '@mui/material/Link';
 import Typography from '@mui/material/Typography';
-import Stack from '@mui/material/Stack';
-
-// ==============================|| FOOTER - AUTHENTICATION 2 & 3 ||============================== //
+import { APP_MOTTO, APP_NAME } from 'constants/branding';
 
 const AuthFooter = () => (
-  <Stack direction="row" justifyContent="space-between">
-    <Typography variant="subtitle2" component={Link} href="um.com.gh" target="_blank" underline="hover">
-      olamas.eng
-    </Typography>
-    <Typography variant="subtitle2" component={Link} href="um.com.gh" target="_blank" underline="hover">
-      &copy; techead.com.gh
-    </Typography>
-  </Stack>
+  <Typography variant="caption" color="text.secondary">
+    © {new Date().getFullYear()} {APP_NAME}. <br />
+    {APP_MOTTO}
+  </Typography>
 );
 
 export default AuthFooter;

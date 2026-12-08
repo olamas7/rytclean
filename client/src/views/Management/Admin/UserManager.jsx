@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Add, Edit } from '@mui/icons-material';
-import { Alert, Box, Grid, IconButton, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Alert, Box, Grid, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { createUser, getUsers, updateUser } from 'services/api/usersService';
 import StatusBadge from 'ui-component/StatusBadge';
+import RecordAttribution from 'ui-component/RecordAttribution';
 import { PageHeader } from 'ui-component/PageLayout';
 import useInlineNavigation from 'utils/useInlineNavigation';
+import { useMainContext } from 'utils/context/MainContextMenu';
+import { TableActionButton } from 'utils/controls/Tables';
 import { LdButton } from 'utils/myButtons';
 import UserForm from './components/UserForm';
 const sections = { new: { label: 'New User' }, edit: { label: 'Edit User' } };
 
 const UserManager = () => {
+    const access = useMainContext();
+    const canManageUsers = ['Admin', 'Super Admin'].includes(localStorage.getItem('admin_role'));
     const [users, setUsers] = useState([]);
     const [search, setSearch] = useState('');
-    const [workTitleFilter, setWorkTitleFilter] = useState('all');
+    const [roleFilter, setRoleFilter] = useState('all');
     const [statusFilter, setStatusFilter] = useState('all');
     const [loading, setLoading] = useState(false);
     const [fetching, setFetching] = useState(true);
@@ -41,18 +46,19 @@ const UserManager = () => {
         const query = search.trim().toLowerCase();
 
         return users.filter((user) => {
-            const titleMatch = workTitleFilter === 'all' ? true : workTitleFilter === 'driver' ? ['driver', 'supervisor'].includes(user.workTitle) : user.workTitle === workTitleFilter;
+            const roleMatch = roleFilter === 'all' ? true : roleFilter === 'Driver' ? ['Driver', 'Supervisor'].includes(user.role) : user.role === roleFilter;
             const statusMatch =
                 statusFilter === 'all'
                     ? true
                     : statusFilter === 'active'
                       ? Number(user.status) === 1
                       : Number(user.status) === 0;
-            const searchMatch = !query || user.fullname.toLowerCase().includes(query) || user.username.toLowerCase().includes(query);
+            const searchMatch = !query || user.fullname.toLowerCase().includes(query) || user.username.toLowerCase().includes(query)
+                || user.staffPhone?.includes(query);
 
-            return titleMatch && statusMatch && searchMatch;
+            return roleMatch && statusMatch && searchMatch;
         });
-    }, [users, search, workTitleFilter, statusFilter]);
+    }, [users, search, roleFilter, statusFilter]);
 
     const openCreateDialog = () => {
         setFeedback(null);
@@ -65,7 +71,7 @@ const UserManager = () => {
     };
 
     const handleSubmit = async (values) => {
-        if (lock.current || (dialogMode === 'edit' && !activeUser)) return;
+        if (!canManageUsers || lock.current || (dialogMode === 'edit' && !activeUser)) return;
         lock.current = true;
         setLoading(true);
         setFeedback(null);
@@ -76,36 +82,39 @@ const UserManager = () => {
                     ? await updateUser(activeUser.id, {
                           fullname: values.fullname,
                           username: values.username,
+                          staffPhone: values.staffPhone,
                           workTitle: values.workTitle,
-                          status: values.status
+                          status: values.status,
+                          menuAccess: values.menuAccess
                       })
                     : await createUser(values);
 
             if (response.code === 1) {
                 setFeedback({ type: 'success', message: response.message });
                 inline.close();
+                if (String(activeUser?.id) === String(access?.userId)) await access?.refresh();
                 await loadUsers();
                 return;
             }
 
             setFeedback({ type: 'error', message: response.message });
         } catch (error) {
-            setFeedback({ type: 'error', message: `Unable to ${dialogMode === 'edit' ? 'update' : 'create'} user right now.` });
+            setFeedback({ type: 'error', message: error.response?.data?.message || `Unable to ${dialogMode === 'edit' ? 'update' : 'create'} user right now.` });
         } finally {
             lock.current = false;
             setLoading(false);
         }
     };
 
-    if (inline.view) return <Box sx={{ p: { xs: 1, md: 2 } }}>
+    if (inline.view === 'new' || inline.view === 'edit') return <Box sx={{ p: { xs: 1, md: 2 } }}>
         <PageHeader title={dialogMode === 'edit' ? 'Edit User' : 'New User'} inlineNavigation={inline.navigation} />
         {feedback && <Alert severity={feedback.type} sx={{ mb: 2 }}>{feedback.message}</Alert>}
-        {fetching ? <Typography role="status">Loading user data…</Typography> : loadError ? <Alert severity="error" action={<LdButton onClick={loadUsers} loading={fetching}>Retry</LdButton>}>{loadError}</Alert> : dialogMode === 'edit' && !activeUser ? <Alert severity="warning">User not found. Return to User Manager and choose a valid user.</Alert> : <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, maxWidth: 1100, mx: 'auto' }}><UserForm key={activeUser?.id || 'new'} open mode={dialogMode} initialValues={dialogMode === 'edit' ? activeUser : null} onSubmit={handleSubmit} loading={loading} onCancel={inline.back} /></Paper>}
+        {!canManageUsers ? <Alert severity="info">Only administrators can create or edit staff accounts.</Alert> : fetching ? <Typography role="status">Loading user data…</Typography> : loadError ? <Alert severity="error" action={<LdButton onClick={loadUsers} loading={fetching}>Retry</LdButton>}>{loadError}</Alert> : dialogMode === 'edit' && !activeUser ? <Alert severity="warning">User not found. Return to User Manager and choose a valid user.</Alert> : <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, maxWidth: 1100, mx: 'auto' }}><UserForm key={activeUser?.id || 'new'} open mode={dialogMode} initialValues={dialogMode === 'edit' ? activeUser : null} onSubmit={handleSubmit} loading={loading} onCancel={inline.back} /></Paper>}
     </Box>;
 
     return (
         <Box sx={{ p: { xs: 1, md: 2 } }}>
-            <PageHeader title="User Manager" description="Create and maintain user accounts by work title. Driver profile details are handled separately in Driver Assignment." inlineNavigation={inline.navigation} />
+            <PageHeader title="User Manager" description={canManageUsers ? 'Manage staff accounts. Driver profiles are managed separately in Driver Assignment.' : 'View staff accounts. Only administrators can create or edit them.'} inlineNavigation={inline.navigation} />
             {loadError && <Alert severity="error" sx={{ mb: 2 }} action={<LdButton onClick={loadUsers} loading={fetching}>Retry</LdButton>}>{loadError}</Alert>}
 
             {feedback && (
@@ -114,25 +123,22 @@ const UserManager = () => {
                 </Alert>
             )}
 
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} sx={{ mb: 2.5 }}>
+            {canManageUsers && <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} sx={{ mb: 2.5 }}>
                 <LdButton startIcon={<Add />} onClick={openCreateDialog}>
                     Add User
                 </LdButton>
-            </Stack>
+            </Stack>}
 
             <Paper sx={{ p: 2.5, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
                 <Grid container spacing={1.5} sx={{ mb: 2 }}>
                     <Grid item xs={12} md={5}>
-                        <TextField fullWidth label="Search name or username" value={search} onChange={(event) => setSearch(event.target.value)} />
+                        <TextField fullWidth label={canManageUsers ? 'Search name, username or phone' : 'Search name or username'} value={search} onChange={(event) => setSearch(event.target.value)} />
                     </Grid>
                     <Grid item xs={12} md={4}>
-                        <TextField select fullWidth label="Work Title" value={workTitleFilter} onChange={(event) => setWorkTitleFilter(event.target.value)}>
+                        <TextField select fullWidth label="User Role" value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}>
                             <MenuItem value="all">All</MenuItem>
-                            <MenuItem value="admin">Admin</MenuItem>
-                            <MenuItem value="driver">Driver</MenuItem>
-                            <MenuItem value="accountant">Accountant</MenuItem>
-                            <MenuItem value="support">Support</MenuItem>
-                            <MenuItem value="other">Other</MenuItem>
+                            {['Admin', 'Super Admin', 'Manager', 'Driver', 'Accountant', 'Support', 'Staff'].map((role) =>
+                                <MenuItem key={role} value={role}>{role === 'Driver' ? 'Supervisor / Driver' : role}</MenuItem>)}
                         </TextField>
                     </Grid>
                     <Grid item xs={12} md={3}>
@@ -148,10 +154,11 @@ const UserManager = () => {
                     <TableHead>
                         <TableRow>
                             <TableCell>User</TableCell>
-                            <TableCell>Work Title</TableCell>
-                            <TableCell>Role</TableCell>
+                            <TableCell>User Role</TableCell>
+                            {canManageUsers && <TableCell>Phone</TableCell>}
                             <TableCell>Status</TableCell>
-                            <TableCell align="right">Action</TableCell>
+                            <TableCell>Staff Activity</TableCell>
+                            {canManageUsers && <TableCell align="right">Action</TableCell>}
                         </TableRow>
                     </TableHead>
                     <TableBody>
@@ -163,16 +170,15 @@ const UserManager = () => {
                                         {user.username}
                                     </Typography>
                                 </TableCell>
-                                <TableCell sx={{ textTransform: 'capitalize' }}>{user.workTitle === 'supervisor' ? 'driver' : user.workTitle}</TableCell>
-                                <TableCell>{user.role === 'Supervisor' ? 'Driver (legacy login)' : user.role}</TableCell>
+                                <TableCell>{['Driver', 'Supervisor'].includes(user.role) ? 'Supervisor / Driver' : user.role}</TableCell>
+                                {canManageUsers && <TableCell>{user.staffPhone || 'Not recorded'}</TableCell>}
                                 <TableCell>
                                     <StatusBadge label={Number(user.status) === 1 ? 'active' : 'inactive'} size="small" />
                                 </TableCell>
-                                <TableCell align="right">
-                                    <IconButton size="small" color="primary" onClick={() => openEditDialog(user)}>
-                                        <Edit fontSize="small" />
-                                    </IconButton>
-                                </TableCell>
+                                <TableCell><RecordAttribution {...user} /></TableCell>
+                                {canManageUsers && <TableCell align="right">
+                                    <TableActionButton label={`Edit ${user.fullname}`} icon={<Edit />} onClick={() => openEditDialog(user)} />
+                                </TableCell>}
                             </TableRow>
                         ))}
                     </TableBody>

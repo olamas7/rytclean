@@ -4,7 +4,8 @@ const { runQuery, withTransaction } = require('../db');
 const { moneyCents, fail, lockCustomer, postVerifiedGatewayPayment, dateText } = require('./billingAccounts');
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const query = async (sql, params = []) => { const [error, rows] = await runQuery(sql, params); if (error) throw error; return rows; };
-const tokenHash = (value) => { if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throw fail('Start again with your five-digit customer ID.', 401); return digest(value); };
+const { publicTag, legacyPublicTag, publicTagError } = require('../utils/zoneCustomerTags');
+const tokenHash = (value) => { if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throw fail('Start again with your customer tag ID.', 401); return digest(value); };
 const referenceText = (value) => { if (typeof value !== 'string' || !/^ryt_[a-f0-9]{32}$/.test(value)) throw fail('Invalid payment reference.'); return value; };
 function configuration() {
   const key = process.env.PAYSTACK_SECRET_KEY || '';
@@ -26,10 +27,11 @@ async function session(token) {
   if (!row) throw fail('Payment session expired. Start again with your customer ID. Contact the office with your reference for an older payment.', 401);
   return { hash, customerId: Number(row.customer_id) };
 }
-async function lookup(code) {
-  if (typeof code !== 'string' || !/^[1-9]\d{4}$/.test(code)) throw fail('Enter your five-digit customer ID.');
-  const [customer] = await query('SELECT id, full_name FROM customers WHERE customer_code = ?', [code]);
-  if (!customer) throw fail('Customer ID could not be confirmed. Check the number or contact the office.', 404);
+async function lookup(value) {
+  const code = publicTag(value);
+  if (!code) throw fail(publicTagError);
+  const [customer] = await query('SELECT id, full_name FROM customers WHERE customer_code = ? AND (? OR generated_zone_tag = 1)', [code, legacyPublicTag(code)]);
+  if (!customer) throw fail('Customer tag ID could not be confirmed. Check the tag or contact the office.', 404);
   const token = randomBytes(32).toString('hex');
   await query('INSERT INTO payment_sessions (token_hash, customer_id, expires_at) VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 24 HOUR))', [digest(token), customer.id]);
   // An ID is a payment destination, not proof of identity. Do not expose debts,

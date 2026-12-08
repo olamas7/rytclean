@@ -31,6 +31,7 @@ const CustomerAccount = ({ customerId, onBack, backLabel = 'Client Billing' }) =
     const action = inline.view === 'invoice' ? '' : inline.view;
     const entryId = inline.params.get('entry');
     const selectedEntry = account?.statement.find((entry) => String(entry.id) === entryId) || null;
+    const canReverse = selectedEntry && !selectedEntry.reassignedCredit && !selectedEntry.reversed && selectedEntry.type !== 'reversal';
     const selectedInvoice = inline.view === 'invoice' ? account?.invoices.find((invoice) => String(invoice.id) === inline.params.get('invoice')) : null;
     const [formError, setFormError] = useState('');
     const [runNotes, setRunNotes] = useState([]);
@@ -60,7 +61,7 @@ const CustomerAccount = ({ customerId, onBack, backLabel = 'Client Billing' }) =
     };
     const closeAction = () => { if (!lock.current) inline.back(); };
     const submit = async (values) => {
-        if (lock.current || (action === 'reversal' && !selectedEntry)) return;
+        if (lock.current || (action === 'reversal' && !canReverse)) return;
         lock.current = true; setSaving(true); setFormError('');
         try {
             const response = action === 'activate' ? await activateCustomerBilling(customerId, values.serviceStart)
@@ -80,7 +81,7 @@ const CustomerAccount = ({ customerId, onBack, backLabel = 'Client Billing' }) =
         { id: 'debitCents', label: 'Debit', align: 'right', render: (entry) => entry.debitCents ? money(entry.debitCents) : '—' },
         { id: 'creditCents', label: 'Credit', align: 'right', render: (entry) => entry.creditCents ? money(entry.creditCents) : '—' },
         { id: 'balanceCents', label: 'Running Balance', align: 'right', render: (entry) => balanceText(entry.balanceCents) },
-        { id: 'actions', label: 'Actions', align: 'right', render: (entry) => <TableActionButton label={`Reverse entry ${entry.id}`} icon={<Undo />} disabled={entry.reversed || entry.type === 'reversal'} onClick={() => openAction('reversal', entry)} tooltip="Reverse with a reason" /> }
+        { id: 'actions', label: 'Actions', align: 'right', render: (entry) => <TableActionButton label={`Reverse entry ${entry.id}`} icon={<Undo />} disabled={entry.reversed || entry.type === 'reversal' || entry.reassignedCredit} onClick={() => openAction('reversal', entry)} tooltip={entry.reassignedCredit ? 'Reassigned credit cannot be reversed on its own' : 'Reverse with a reason'} /> }
     ];
     const invoiceColumns = [
         { id: 'reference', label: 'Bill / Plan', render: (invoice) => <TablePrimaryText fontSize={14} primary={invoice.reference} secondary={invoice.plan_name} /> },
@@ -149,7 +150,7 @@ const CustomerAccount = ({ customerId, onBack, backLabel = 'Client Billing' }) =
             {!selectedInvoice && <Alert severity="warning">Bill not found. Return to the customer account and choose a valid bill.</Alert>}
         </Paper>}
         {!loading && account && action && <Paper variant="outlined" sx={{ borderRadius: 2, maxWidth: 1100, mx: 'auto' }}>
-            {action === 'reversal' && !selectedEntry ? <Alert severity="warning">Entry not found. Return to the customer account and choose a valid entry.</Alert> :
+            {action === 'reversal' && !canReverse ? <Alert severity="warning">{selectedEntry?.reassignedCredit ? 'Reassigned credit cannot be reversed on its own.' : 'This entry cannot be reversed. Return to the account and choose an eligible entry.'}</Alert> :
             <Stack component="form" noValidate spacing={2} onSubmit={handleSubmit(submit)} sx={{ p: 2 }}>
                 {formError && <Alert severity="error">{formError}</Alert>}
                 {action === 'activate' ? <>

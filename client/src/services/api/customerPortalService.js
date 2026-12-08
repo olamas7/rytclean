@@ -1,0 +1,12 @@
+import axios from 'axios';
+const root = '/api/customer-portal';
+const config = () => ({ headers: { 'x-access-token': localStorage.getItem('token') || '' } });
+const data = (response) => { if (response.data.code !== 1) throw new Error(response.data.message || 'Unable to process request.'); return response.data.data; };
+export const requestActivationCode = async (customerId) => data(await axios.post(`${root}/activation/code`, { customerId }));
+export const verifyActivationCode = async (challenge, code) => data(await axios.post(`${root}/activation/verify`, { challenge, code }));
+export const setCustomerPassword = async (payload) => data(await axios.post(`${root}/activation/password`, payload));
+export const getMyCustomerAccount = async () => data(await axios.get(`${root}/me`, config()));
+export const requestCustomerPlan = async (payload) => data(await axios.post(`${root}/me/plan-requests`, payload, config()));
+export const getPlanRequests = async () => data(await axios.get(`${root}/plan-requests`, config()));
+export const getPlanRequest = async (id) => data(await axios.get(`${root}/plan-requests/${encodeURIComponent(id)}`, config()));
+export const reviewPlanRequest = async (id, payload) => data(await axios.post(`${root}/plan-requests/${encodeURIComponent(id)}/review`, payload, config()));

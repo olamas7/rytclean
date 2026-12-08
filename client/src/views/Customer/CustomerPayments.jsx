@@ -1,2 +1,2 @@
-import CustomerPaymentCheckout from './CustomerPaymentCheckout';
-export default function CustomerPayments() { return <CustomerPaymentCheckout />; }
+import CustomerAccountOverview from './CustomerAccountOverview';
+export default function CustomerPayments() { return <CustomerAccountOverview mode="payments" />; }

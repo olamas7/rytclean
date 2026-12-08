@@ -2,6 +2,7 @@ const { createHash } = require('crypto');
 const { runQuery, withTransaction } = require('../db');
 const geo = require('./fleetGeometry');
 const evidence = require('../utils/pickupEvidence');
+const { normalizeAbbreviation, abbreviationError, duplicateAbbreviation } = require('../utils/zoneCustomerTags');
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const hash = (value) => createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex');
 const key = (value) => { if (typeof value !== 'string' || !/^[A-Za-z0-9-]{16,80}$/.test(value)) throw fail('Reload the form to obtain a valid request key.'); return value; };
@@ -116,14 +117,26 @@ async function updateRoute(actor, routeId, input) {
 }
 async function updateZone(actor, zoneId, input) {
   requireManager(actor);
-  const polygon = input.boundaryGeoJson; const ring = polygon?.coordinates?.[0];
-  if (polygon?.type !== 'Polygon' || !Array.isArray(ring) || ring.length < 4 || ring.length > 2000 || ring.some((point) => !Array.isArray(point) || !geo.coordinate(point[1], point[0])) || JSON.stringify(ring[0]) !== JSON.stringify(ring[ring.length - 1]) || new Set(ring.slice(0, -1).map((point) => JSON.stringify(point))).size < 3) throw fail('Save a closed zone polygon with at least three distinct points.');
-  if (!['active', 'inactive'].includes(input.status) || String(input.coverageArea || '').length > 255) throw fail('Choose a valid zone status and coverage area.');
-  const center = ring.slice(0, -1).reduce((sum, point) => [sum[0] + point[0], sum[1] + point[1]], [0, 0]).map((sum) => sum / (ring.length - 1));
+  const hasAbbreviation = Object.prototype.hasOwnProperty.call(input, 'abbreviation');
+  const abbreviation = hasAbbreviation ? normalizeAbbreviation(input.abbreviation) : null;
+  const hasBoundary = Object.prototype.hasOwnProperty.call(input, 'boundaryGeoJson');
+  let geometry;
+  try { if (hasBoundary) geometry = geo.zoneBoundary(input.boundaryGeoJson); }
+  catch (error) { throw fail(error.message); }
+  const coverage = input.coverageArea ?? '';
+  if (!['active', 'inactive'].includes(input.status) || typeof coverage !== 'string' || coverage.trim().length > 255) throw fail('Choose a valid zone status and coverage area.');
   return withTransaction(async (connection) => {
-    const [rows] = await connection.query('SELECT id FROM zones WHERE id = ? FOR UPDATE', [id(zoneId)]);
+    const [rows] = await connection.query('SELECT id, abbreviation FROM zones WHERE id = ? FOR UPDATE', [id(zoneId)]);
     if (!rows.length) throw fail('Zone not found.', 404);
-    await connection.query('UPDATE zones SET name = ?, city = ?, coverage_area = ?, status = ?, boundary_geojson = ?, center_lat = ?, center_lng = ? WHERE id = ?', [text(input.name, 'Zone name', 150), text(input.city, 'City', 120), String(input.coverageArea || ''), input.status, JSON.stringify(polygon), center[1], center[0], id(zoneId)]);
+    if (hasAbbreviation && rows[0].abbreviation && abbreviation !== rows[0].abbreviation) throw fail('A saved zone abbreviation cannot be changed or removed.', 409);
+    if (hasAbbreviation && !abbreviation) throw fail(abbreviationError);
+    if (abbreviation && !rows[0].abbreviation) {
+      try { await connection.query('UPDATE zones SET abbreviation = ? WHERE id = ?', [abbreviation, id(zoneId)]); }
+      catch (error) { if (duplicateAbbreviation(error)) throw fail('This zone abbreviation is already in use.', 409); throw error; }
+    }
+    await connection.query(`UPDATE zones SET name = ?, city = ?, coverage_area = ?, status = ?
+      ${hasBoundary ? ', boundary_geojson = ?, center_lat = ?, center_lng = ?' : ''} WHERE id = ?`,
+    [text(input.name, 'Zone name', 150), text(input.city, 'City', 120), coverage.trim(), input.status, ...(geometry || []), id(zoneId)]);
     await audit(connection, actor, 'EDIT_SERVICE_ZONE', { zoneId: id(zoneId) });
   });
 }

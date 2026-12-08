@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Box, Grid, MenuItem, Paper, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Box, Grid, MenuItem, Paper, Table, TableBody, TableCell, TableHead, TableRow, TextField } from '@mui/material';
 import { getPickups } from 'services/api/pickupsService';
 import StatusBadge from 'ui-component/StatusBadge';
+import { PageHeader } from 'ui-component/PageLayout';
 
 const PickupManagement = () => {
     const [pickups, setPickups] = useState([]);
@@ -22,12 +23,7 @@ const PickupManagement = () => {
 
     return (
         <Box sx={{ p: { xs: 1, md: 2 } }}>
-            <Typography variant="h2" sx={{ mb: 0.5 }}>
-                Pickup Management
-            </Typography>
-            <Typography variant="subtitle1" color="text.secondary" sx={{ mb: 3 }}>
-                View pickup jobs and filter by current status.
-            </Typography>
+            <PageHeader title="Pickup Management" description="View pickup jobs and filter by current status." />
 
             <Paper sx={{ p: 2.5, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
                 <Grid container spacing={1.5} sx={{ mb: 2 }}>

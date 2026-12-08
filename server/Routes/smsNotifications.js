@@ -14,7 +14,7 @@ router.get('/options', handle(async (req, res) => {
   const provider = providerConfiguration();
   const [zones, plans, categories] = await Promise.all([
     query('SELECT zone_code AS value, name AS label FROM zones ORDER BY name'),
-    query('SELECT plan_code AS value, name AS label FROM plans ORDER BY name'),
+    query('SELECT plan_code AS value, name AS label FROM plans WHERE archived_at IS NULL ORDER BY name'),
     query('SELECT CAST(id AS CHAR) AS value, name AS label FROM client_categories ORDER BY name')
   ]);
   res.json({ code: 1, data: { sender: provider.sender, ready: provider.credentialsConfigured && Boolean(provider.sender), transport: provider.transport, zones, plans, categories } });

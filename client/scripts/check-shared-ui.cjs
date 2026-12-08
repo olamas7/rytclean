@@ -40,6 +40,12 @@ async function checkSharedUi() {
   const many = render(AppTable, { ...props, rows: Array.from({ length: 12 }, (_, index) => ({ id: index, name: `Customer-${index}` })) });
   assert.match(many, /Customer-9/);
   assert.doesNotMatch(many, />Customer-10</);
+  const serverPage = render(AppTable, { ...props, rows: Array.from({ length: 25 }, (_, index) => ({ id: index, name: `Remote-${index}` })),
+    rowsPerPageOptions: [10, 25, 50], serverPage: { total: 5000, page: 2, limit: 25, onPage() {}, onLimit() {},
+      sort: { id: 'name', direction: 'desc' }, onSort() {} } });
+  assert.match(serverPage, /Remote-24/);
+  assert.match(serverPage, /51–75 of 5000/);
+  assert.match(serverPage, /aria-sort="descending"/);
   assert.match(render(LdButton, { loading: true, children: 'Save' }), /disabled/);
   assert.match(render(TableFilter, { label: 'Zones', value: 'all', options: [], onChange() {}, disabled: true }), /aria-disabled="true"/);
   assert.match(render(LdButton, { children: 'Cancel' }), /type="button"/);
