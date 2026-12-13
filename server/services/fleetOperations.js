@@ -3,6 +3,9 @@ const { runQuery, withTransaction } = require('../db');
 const geo = require('./fleetGeometry');
 const evidence = require('../utils/pickupEvidence');
 const { normalizeAbbreviation, abbreviationError, duplicateAbbreviation } = require('../utils/zoneCustomerTags');
+const { dateText, prepaidServiceStatus } = require('./billingAccounts');
+const { recordPickup } = require('./tallyBilling');
+const { tallyQuantity } = require('../utils/tallyBilling');
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const hash = (value) => createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex');
 const key = (value) => { if (typeof value !== 'string' || !/^[A-Za-z0-9-]{16,80}$/.test(value)) throw fail('Reload the form to obtain a valid request key.'); return value; };
@@ -239,7 +242,11 @@ async function confirmStop(actor, runId, stopId, input, file) {
   if (point.accuracy > 50 || Date.now() - point.time > 120000) throw fail('Capture a fresh GPS position with accuracy within 50 m.');
   if (!['collected', 'not_collected'].includes(input.status)) throw fail('Choose collected or not collected.');
   const note = text(input.note, 'Pickup/evidence note', 1000); const requestKey = key(input.requestKey);
-  const fingerprint = hash({ point, status: input.status, note, photo: file ? hash(file.buffer) : null });
+  const bins = tallyQuantity(input.tallyBins);
+  if (input.tallyBins != null && input.tallyBins !== '' && (!bins || input.status !== 'collected')) {
+    throw fail('Enter a whole bin count from 1 to 9,999 for a collected stop only.');
+  }
+  const fingerprint = hash({ point, status: input.status, note, photo: file ? hash(file.buffer) : null, ...(bins && { bins }) });
   let photo;
   try {
     return await withTransaction(async (connection) => {
@@ -252,6 +259,14 @@ async function confirmStop(actor, runId, stopId, input, file) {
       if (point.time < new Date(run.started_at).getTime() - 5000) throw fail('Capture GPS after starting this route.');
       if (geo.metres(point, { lat: Number(stop.latitude), lng: Number(stop.longitude) }) > 150) throw fail('You must be within 150 m of this customer to confirm the visit.');
       if ((stop.photo_required || stop.complaint) && !file) throw fail('Photo evidence is required for this complaint-flagged customer.');
+      if (input.status === 'collected') {
+        const [[customer]] = await connection.query('SELECT id, customer_code, status FROM customers WHERE id = ? FOR UPDATE', [stop.customer_id]);
+        const [[subscription]] = await connection.query('SELECT * FROM billing_subscriptions WHERE customer_id = ? FOR UPDATE', [stop.customer_id]);
+        const service = await prepaidServiceStatus(connection, subscription, customer);
+        if (service && service !== 'active' && service !== 'transition') throw fail('This customer does not have a settled bill for the current service period. Record the stop as not collected.', 409);
+        if (subscription?.tally_start && dateText(subscription.tally_start) <= today() && !bins) throw fail('Record the number of bins actually collected for this Tally customer.');
+        if (bins) await recordPickup(connection, { customer, actor, bins, note: note.slice(0, 500), key: `STOP:${stop.id}`, stopId: stop.id });
+      }
       if (file) photo = await evidence.store(file);
       await connection.query('UPDATE fleet_stops SET status = ?, note = ?, confirmed_at = UTC_TIMESTAMP(3), confirmed_by = ?, photo_key = ?, photo_mime = ?, confirmation_key = ?, confirmation_fingerprint = ?, confirmation_lat = ?, confirmation_lng = ?, confirmation_accuracy = ? WHERE id = ?', [input.status, note, actor.id, photo?.key || null, photo?.mime || null, requestKey, fingerprint, point.lat, point.lng, point.accuracy, stop.id]);
       await audit(connection, actor, 'CONFIRM_BIN_COLLECTION', { runId: run.id, stopId: stop.id, status: input.status, hasPhoto: Boolean(photo), note });
@@ -278,8 +293,10 @@ async function runDetail(actor, runId) {
   const run = await accessRun(reader, runId, actor);
   const [stops, trail, fuel, counts] = await Promise.all([
     query(`SELECT s.*, EXISTS(SELECT 1 FROM fleet_complaints c WHERE c.customer_id = s.customer_id AND c.status = 'open') AS complaint,
+      COALESCE(bs.tally_start <= UTC_DATE(), 0) AS tallyRequired, CASE WHEN tp.voided = 0 THEN tp.bins END AS tallyBins,
       (SELECT GROUP_CONCAT(c.description SEPARATOR '; ') FROM fleet_complaints c WHERE c.customer_id = s.customer_id AND c.status = 'open') AS complaint_note
-      FROM fleet_stops s WHERE s.run_id = ? ORDER BY s.stop_order`, [run.id]),
+      FROM fleet_stops s LEFT JOIN billing_subscriptions bs ON bs.customer_id = s.customer_id
+      LEFT JOIN tally_pickups tp ON tp.fleet_stop_id = s.id WHERE s.run_id = ? ORDER BY s.stop_order`, [run.id]),
     query('SELECT latitude, longitude, captured_at FROM fleet_locations WHERE run_id = ? AND accepted = 1 ORDER BY captured_at DESC LIMIT 2000', [run.id]),
     query('SELECT f.*, u.fullname AS issued_by, EXISTS(SELECT 1 FROM fleet_fuel r WHERE r.reverses_id = f.id) AS reversed FROM fleet_fuel f JOIN users u ON u.id = f.created_by WHERE f.run_id = ? ORDER BY f.id', [run.id]),
     query('SELECT accepted, COUNT(*) AS total FROM fleet_locations WHERE run_id = ? GROUP BY accepted', [run.id])

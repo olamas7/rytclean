@@ -1,7 +1,7 @@
 import { Alert, Box, Grid } from '@mui/material';
 import { Navigate, useLocation } from 'react-router-dom';
 import PropTypes from 'prop-types';
-import { legacyWorkspaceDestination } from 'constants/workspaceMenus';
+import { legacyWorkspaceDestination, movedAccountantPanels, workspaceMenus } from 'constants/workspaceMenus';
 import { allowedMenuCards, allowedStaffCardIds } from 'constants/menuAccess';
 import useInlineNavigation from 'utils/useInlineNavigation';
 import { useMainContext } from 'utils/context/MainContextMenu';
@@ -10,16 +10,23 @@ import { PageHeader, WorkspaceNavigationContext } from './PageLayout';
 
 // Each panel continues to own its existing forms and their query parameters.
 const panelContextKeys = ['view', 'section', 'action', 'fleetView', 'tab', 'customer', 'activity', 'observedCustomer',
-    'payment', 'entry', 'invoice', 'plan', 'request', 'category', 'user', 'driver', 'zone', 'route', 'run', 'stop', 'vehicle', 'operation'];
+    'payment', 'entry', 'invoice', 'pickup', 'plan', 'request', 'category', 'user', 'driver', 'zone', 'route', 'run', 'stop', 'vehicle', 'operation'];
 export const workspaceNavigation = (workspace) => ({
     sections: Object.fromEntries(workspace.cards.map((card) => [card.id, { label: card.label }])),
     rootLabel: workspace.title, parameter: 'panel', contextKeys: panelContextKeys
 });
+const accountantWorkspace = workspaceMenus.find(({ key }) => key === 'accountant');
+const movedPanels = new Set(Object.values(movedAccountantPanels));
 
 export default function WorkspaceMenu({ workspace, panels }) {
+    const location = useLocation();
     const inline = useInlineNavigation(workspaceNavigation(workspace));
     const access = useMainContext();
     const role = access ? access.role : localStorage.getItem('admin_role');
+    const oldPanel = inline.params.get('panel');
+    if (workspace.key === 'manager' && movedPanels.has(oldPanel)) {
+        return <Navigate replace to={legacyWorkspaceDestination(location, accountantWorkspace, { id: oldPanel })} />;
+    }
     const allowed = Boolean(role) && (workspace.key === 'customer' ? role === 'Customer' : role !== 'Customer');
     const cards = allowedMenuCards(workspace, role, workspace.key === 'customer' || !access ? null : access.menuAccess);
     const card = allowed ? cards.find(({ id }) => id === inline.view) : null;

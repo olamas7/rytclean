@@ -26,8 +26,6 @@ export const workspaceMenus = [
     ]),
     workspace('manager', 'Manager', [
         card('admin-customers', 'Customer Management', admin.customers, People, 'Register, search and update customers or open the field workspace.'),
-        card('manager-billing', 'Client Billing', admin.billing, AccountBalanceWallet, 'Review client balances, bills, payments and corrections.'),
-        card('manager-plan-requests', 'Plan Change Requests', admin.planRequests, Subscriptions, 'Review requests for changes to customer plans.'),
         card('manager-sms', 'SMS Notifications', admin.sms, Sms, 'Send approved announcements and review notification history.'),
         card('admin-pickups', 'Pickup Management', admin.pickups, AssignmentTurnedIn, 'View collection pickups and filter by status.'),
         card('admin-assignments', 'Driver Assignment', admin.assignments, Engineering, 'Manage driver profiles, vehicles and route assignments.'),
@@ -39,6 +37,8 @@ export const workspaceMenus = [
         card('admin-settings', 'Settings', admin.settings, AdminPanelSettings, 'Manage plan and billing settings.')
     ]),
     workspace('driver', 'Supervisor / Driver', [
+        { ...card('driver-tally', 'Record Bin Pickup', driver.tally, AssignmentTurnedIn, 'Record bins actually emptied for Tally Billing.'),
+            defaultRoles: ['Driver', 'Supervisor', 'Super Admin'] },
         card('driver-assigned-pickups', 'Assigned Pickups', driver.assignedPickups, AssignmentTurnedIn, 'Open your assigned pickups and customer stops.'),
         card('driver-pickup-detail', 'Pickup Detail', driver.pickupDetail, ReceiptLong, 'Review route details and collection evidence.'),
         card('driver-route', 'Route', driver.route, Route, 'Open your route and use foreground tracking.'),
@@ -46,6 +46,9 @@ export const workspaceMenus = [
         card('driver-oversight', 'Pickup Oversight', supervisor.oversight, AssignmentTurnedIn, 'Review pickup oversight and evidence.')
     ]),
     workspace('accountant', 'Accountant', [
+        card('accountant-tally', 'Tally Billing', accountant.tally, ReceiptLong, 'Review Tally switches and recorded collections.', ['Accountant', 'Manager', 'Admin', 'Super Admin']),
+        card('manager-billing', 'Client Billing', accountant.billing, AccountBalanceWallet, 'Review client balances, bills, payments and corrections.'),
+        card('manager-plan-requests', 'Plan Change Requests', accountant.planRequests, Subscriptions, 'Review requests for changes to customer plans.'),
         card('accountant-payments', 'Payments Management', accountant.payments, Payments, 'Review payment records and receipts.'),
         card('accountant-invoices', 'Invoices', accountant.invoices, ReceiptLong, 'Review customer bills.'),
         card('accountant-fuel', 'Fuel & Cheques', accountant.fuel, Payments, 'Record fuel issues and cheque details.'),
@@ -56,6 +59,12 @@ export const workspaceMenus = [
         card('admin-configuration', 'Configuration', appRoutes.admin.configuration, Settings, 'Configure client categories, billing and SMS.')
     ])
 ];
+
+// Keep the card IDs so moving the cards preserves per-user menu selections.
+export const movedAccountantPanels = {
+    '/management/manager/billing': 'manager-billing',
+    '/management/manager/plan-requests': 'manager-plan-requests'
+};
 
 export function legacyWorkspaceDestination(location, workspace, card) {
     const params = new URLSearchParams(location.search);

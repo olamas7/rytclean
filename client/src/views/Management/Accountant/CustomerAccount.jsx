@@ -6,6 +6,7 @@ import { Alert, Box, Grid, MenuItem, Paper, Skeleton, Stack, Tab, Tabs, Typograp
 import { activateCustomerBilling, generateDueBills, getCustomerAccount, newRequestKey, postAccountEntry } from 'services/api/billingService';
 import { PageHeader, FormActions } from 'ui-component/PageLayout';
 import StatusBadge from 'ui-component/StatusBadge';
+import TallyPickupHistory from 'ui-component/TallyPickupHistory';
 import { AppTable, TableActionButton, TablePrimaryText, TableToolbar } from 'utils/controls/Tables';
 import { RHFTextField } from 'utils/controls/ReactHookForms';
 import useInlineNavigation from 'utils/useInlineNavigation';
@@ -13,6 +14,7 @@ import { formatCurrency, formatDate } from 'utils/formatters';
 import { printAccountStatement, printPaymentReceipt, printSubscriptionBill } from 'utils/accountPrinting';
 import { LdButton } from 'utils/myButtons';
 import { paymentMethods, paymentMethodLabel, paymentSourceLabel } from 'utils/paymentMethods';
+import { STANDARD_PLAN_CODE } from 'constants/standardBins';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const money = (cents) => formatCurrency(Number(cents) / 100);
@@ -39,6 +41,9 @@ const CustomerAccount = ({ customerId, onBack, backLabel = 'Client Billing' }) =
     const requestKey = useRef('');
     const { control, handleSubmit, reset, watch } = useForm({ defaultValues: { amount: '', date: today(), method: 'cash', reference: '', note: '', serviceStart: today() } });
     const paymentMethod = watch('method');
+    const upfront = account?.subscription.prepaid || account?.subscription.anniversaryCutover || account?.customer.planId === STANDARD_PLAN_CODE;
+    const tallyStarts = account?.subscription.tallyStartsOn;
+    const tallyActive = tallyStarts && tallyStarts <= today();
     const load = useCallback(async () => {
         setLoading(true); setError('');
         try {
@@ -116,23 +121,32 @@ const CustomerAccount = ({ customerId, onBack, backLabel = 'Client Billing' }) =
                 {[['Balance', balanceText(account.summary.balanceCents)], ['Total Billed', money(account.summary.totalBilledCents)], ['Total Paid', money(account.summary.totalPaidCents)], ['Overdue', money(account.summary.overdueCents)]].map(([label, value]) => <Grid item xs={12} sm={6} lg={3} key={label}><Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}><Typography variant="body2" color="text.secondary">{label}</Typography><Typography variant="h3" sx={{ mt: 0.75 }}>{value}</Typography></Paper></Grid>)}
             </Grid>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, mb: 2 }}><Stack spacing={1.5}>
-                <Typography variant="body2">Current plan: <strong>{account.customer.planName}</strong> · Billing: <strong>{account.subscription.status.replaceAll('_', ' ')}</strong></Typography>
+                <Typography variant="body2">Current plan: <strong>{tallyActive ? 'Tally Billing' : account.customer.planName}</strong> · Billing: <strong>{account.subscription.status.replaceAll('_', ' ')}</strong></Typography>
                 {account.pendingPlan && <Typography variant="body2" color="text.secondary">Next plan: {account.pendingPlan.planName} from {formatDate(account.pendingPlan.effectiveFrom)}</Typography>}
-                {account.subscription.serviceStart && <Typography variant="body2" color="text.secondary">Billing starts {formatDate(account.subscription.serviceStart)} · First month: {account.subscription.firstMonthPolicy === 'prorated' ? 'remaining days' : 'full month'}</Typography>}
-                {account.subscription.billEligibleFrom && <Typography variant="body2" color="text.secondary">Next bill eligible from {formatDate(account.subscription.billEligibleFrom)}{account.subscription.cycleAmountCents !== null ? ` · Monthly rate ${money(account.subscription.cycleAmountCents)}` : ''}</Typography>}
+                {tallyStarts && <Typography variant="body2">Tally starts {formatDate(tallyStarts)} · GH₵30 per bin emptied, or the agreed monthly amount if no pickups are recorded.</Typography>}
+                {!tallyActive && account.subscription.serviceStart && <Typography variant="body2" color="text.secondary">Billing starts {formatDate(account.subscription.serviceStart)} · {account.subscription.prepaid ? 'Monthly upfront' : `First month: ${account.subscription.firstMonthPolicy === 'prorated' ? 'remaining days' : 'full month'}`}</Typography>}
+                {account.subscription.billEligibleFrom && <Typography variant="body2" color="text.secondary">Next bill eligible from {formatDate(account.subscription.billEligibleFrom)}{!tallyActive && !account.subscription.prepaid && account.subscription.cycleAmountCents !== null ? ` · Monthly rate ${money(account.subscription.cycleAmountCents)}` : ''}</Typography>}
+                {account.subscription.serviceStatus === 'awaiting_payment' && <Alert severity="warning">Service is awaiting settlement of the current bill.</Alert>}
+                {account.subscription.serviceStatus === 'scheduled' && <Alert severity="info">Service is scheduled for the start date and requires a settled bill.</Alert>}
+                {account.subscription.serviceStatus === 'transition' && <Alert severity="info">The account keeps its existing service access until the first scheduled upfront period.</Alert>}
+                {!account.subscription.billingLive && <Alert severity="warning">Verification mode is on. Billing activation and bill generation are paused.</Alert>}
                 {account.subscription.holdReason && <Alert severity="warning">{account.subscription.holdReason}</Alert>}
                 {account.subscription.status === 'needs_review' && <Alert severity="info">Review this account and activate monthly billing before generating charges. Historical arrears are not added automatically.</Alert>}
                 <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
                     <LdButton startIcon={<Payments />} onClick={() => openAction('payment')}>Record Payment</LdButton>
-                    {account.subscription.status !== 'active' && <LdButton variant="outlined" onClick={() => openAction('activate')}>Activate Billing</LdButton>}
-                    <LdButton variant="outlined" startIcon={<ReceiptLong />} disabled={account.subscription.status !== 'active'} tooltip={account.subscription.status !== 'active' ? 'Activate monthly billing before generating invoices' : 'Generate invoices for completed monthly service periods'} onClick={() => openAction('run')}>Generate Due Bills</LdButton>
+                    {(account.subscription.status !== 'active' || account.subscription.canSwitchToUpfront) && <LdButton variant="outlined" disabled={!account.subscription.billingLive} onClick={() => openAction('activate')}>{account.subscription.canSwitchToUpfront ? 'Switch to Anniversary Billing' : 'Activate Billing'}</LdButton>}
+                    <LdButton variant="outlined" startIcon={<ReceiptLong />} disabled={!account.subscription.billingLive || account.subscription.status !== 'active'} tooltip={!account.subscription.billingLive ? 'Billing is paused for verification' : account.subscription.status !== 'active' ? 'Activate monthly billing before generating invoices' : 'Generate eligible monthly bills'} onClick={() => openAction('run')}>Generate Due Bills</LdButton>
                     <LdButton variant="outlined" onClick={() => openAction('credit_adjustment')}>Add Credit</LdButton>
                     <LdButton variant="outlined" onClick={() => openAction('debit_adjustment')}>Add Debit</LdButton>
                 </Stack>
             </Stack></Paper>
-            <Tabs value={tab} onChange={(_, value) => setTab(value)} aria-label="Customer account sections" sx={{ mb: 2 }}><Tab value="statement" label="Statement" /><Tab value="invoices" label="Bills" /><Tab value="payments" label="Payments" /></Tabs>
-            <AppTable ariaLabel={`Customer ${tab}`} fontSize={14} minWidth={850} rows={tab === 'statement' ? account.statement : tab === 'invoices' ? account.invoices : account.statement.filter((entry) => entry.type === 'payment')}
-                columns={tab === 'statement' ? statementColumns : tab === 'invoices' ? invoiceColumns : paymentColumns} emptyTitle="No account entries yet" toolbar={<TableToolbar title={tab === 'statement' ? 'Account Statement' : tab === 'invoices' ? 'Subscription Bills' : 'Payment Receipts'} />} />
+            <Tabs value={tab} onChange={(_, value) => setTab(value)} aria-label="Customer account sections" variant="scrollable" scrollButtons="auto" sx={{ mb: 2 }}>
+                <Tab value="statement" label="Statement" /><Tab value="invoices" label="Bills" /><Tab value="payments" label="Payments" />
+                {(tallyStarts || account.hasTallyHistory) && <Tab value="tally" label="Tally Pickup History" />}
+            </Tabs>
+            {tab === 'tally' ? <TallyPickupHistory key={customerId} customerId={customerId} />
+                : <AppTable ariaLabel={`Customer ${tab}`} fontSize={14} minWidth={850} rows={tab === 'statement' ? account.statement : tab === 'invoices' ? account.invoices : account.statement.filter((entry) => entry.type === 'payment')}
+                    columns={tab === 'statement' ? statementColumns : tab === 'invoices' ? invoiceColumns : paymentColumns} emptyTitle="No account entries yet" toolbar={<TableToolbar title={tab === 'statement' ? 'Account Statement' : tab === 'invoices' ? 'Subscription Bills' : 'Payment Receipts'} />} />}
             {tab === 'statement' && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>Debits increase the amount owing; credits reduce it. Running balances follow posting order. Overpayments carry forward.</Typography>}
         </>}
         {!loading && account && inline.view === 'invoice' && <Paper variant="outlined" sx={{ borderRadius: 2, maxWidth: 1100, mx: 'auto' }}>
@@ -140,7 +154,11 @@ const CustomerAccount = ({ customerId, onBack, backLabel = 'Client Billing' }) =
                 <Typography variant="h3">{selectedInvoice.reference}</Typography>
                 <Typography variant="body2">{account?.customer.fullName} · {selectedInvoice.plan_name}</Typography>
                 <Typography variant="body2">{formatDate(selectedInvoice.serviceStart)} – {formatDate(selectedInvoice.periodEnd)}</Typography>
-                <Typography variant="body2">{selectedInvoice.first_month_policy === 'prorated' ? `${selectedInvoice.service_days} / ${selectedInvoice.month_days} days × ${money(selectedInvoice.rate_cents)}` : 'Full monthly charge'}</Typography>
+                <Typography variant="body2">{selectedInvoice.tallyBins === 0 ? 'No Tally pickups recorded — agreed monthly charge' :
+                    selectedInvoice.tallyBins != null ? `${selectedInvoice.tallyBins} bins emptied × ${money(selectedInvoice.tallyRateCents)}` :
+                    selectedInvoice.first_month_policy === 'prorated' ? `${selectedInvoice.service_days} / ${selectedInvoice.month_days} days × ${money(selectedInvoice.rate_cents)}` : 'Full monthly charge'}</Typography>
+                {selectedInvoice.tallyPickups?.length > 0 && <AppTable ariaLabel="Billed Tally pickups" rows={selectedInvoice.tallyPickups.map((pickup, index) => ({ ...pickup, id: index }))}
+                    columns={[{ id: 'date', label: 'Collection Date', render: (pickup) => formatDate(pickup.date) }, { id: 'bins', label: 'Bins Emptied' }]} />}
                 <Typography variant="h4">Amount: {money(selectedInvoice.amountCents)}</Typography>
                 <Typography variant="body2">Settled: {money(selectedInvoice.settledCents)} · Outstanding: {money(selectedInvoice.outstandingCents)}</Typography>
                 <Typography variant="body2">Due: {formatDate(selectedInvoice.dueOn)}</Typography>
@@ -154,9 +172,10 @@ const CustomerAccount = ({ customerId, onBack, backLabel = 'Client Billing' }) =
             <Stack component="form" noValidate spacing={2} onSubmit={handleSubmit(submit)} sx={{ p: 2 }}>
                 {formError && <Alert severity="error">{formError}</Alert>}
                 {action === 'activate' ? <>
-                    <RHFTextField name="serviceStart" label="Billing Service Start" type="date" control={control} required InputLabelProps={{ shrink: true }} inputProps={{ min: today() }} disabled={saving} rules={{ required: 'Choose a service start date' }} />
-                    <Alert severity="info">Only monthly plans are supported. No bills are created before this start date. The configured full-month/prorated rule applies to the first month.</Alert>
-                </> : action === 'run' ? <Alert severity="info">Generate bills for completed monthly service periods only. Existing bills will not be duplicated.</Alert> : <>
+                    <RHFTextField name="serviceStart" label={upfront ? 'Start Billing On or After' : 'Billing Service Start'} type="date" control={control} required InputLabelProps={{ shrink: true }} inputProps={{ min: today() }} disabled={saving} rules={{ required: 'Choose a service start date' }} />
+                    <Alert severity="info">{tallyStarts ? 'Resume Tally Billing from the next eligible service period. Charges use recorded bins after that period starts.' :
+                        upfront ? `The first bill starts on the first available monthly anniversary of the saved registration date (${formatDate(account.customer.joinedDate)}) on or after this date. Previously billed periods are skipped; older debt must be entered separately.` : 'Only monthly plans are supported. The configured full-month/prorated rule applies to the first month.'}</Alert>
+                </> : action === 'run' ? <Alert severity="info">{tallyActive ? 'Generate due Tally bills using the recorded bins, or the agreed monthly amount if no pickups were recorded.' : account.subscription.prepaid ? 'Generate the current upfront bill when its renewal date is due.' : 'Generate bills for completed monthly service periods.'} Existing bills will not be duplicated.</Alert> : <>
                     {action !== 'reversal' && <RHFTextField name="amount" label="Amount (GHS)" type="number" control={control} required disabled={saving} inputProps={{ min: 0.01, step: '0.01' }} rules={{ required: 'Amount is required', validate: (value) => /^\d+(\.\d{1,2})?$/.test(String(value)) && Number(value) > 0 && Number(value) <= 99999999.99 || 'Enter an amount greater than zero with up to two decimals' }} />}
                     {action === 'reversal' && <Alert severity="warning">Reverse “{selectedEntry?.description}”? The original entry stays in the statement. This affects balances and bill allocations. This does not refund a Paystack payment, cancel a cheque or reverse a bank transfer.</Alert>}
                     <RHFTextField name="date" label="Transaction Date" type="date" control={control} required disabled={saving} InputLabelProps={{ shrink: true }} inputProps={{ max: today() }} rules={{ required: 'Date is required' }} />
@@ -167,7 +186,7 @@ const CustomerAccount = ({ customerId, onBack, backLabel = 'Client Billing' }) =
                     </>}
                     <RHFTextField name="note" label={action === 'payment' ? 'Description' : 'Reason'} control={control} required multiline minRows={2} disabled={saving} rules={{ required: 'Enter a reason/description', validate: (value) => Boolean(value.trim()) || 'Enter a reason/description', maxLength: { value: 500, message: 'Use at most 500 characters' } }} />
                 </>}
-                <FormActions onCancel={closeAction} loading={saving} submitLabel={labels[action] || 'Save'} />
+                <FormActions onCancel={closeAction} loading={saving} submitLabel={labels[action] || 'Save'} disabled={['activate', 'run'].includes(action) && !account.subscription.billingLive} />
             </Stack>}
         </Paper>}
     </Box>;

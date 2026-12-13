@@ -443,12 +443,10 @@ router.post("/zones", async (req, res) => {
         message: `Zone ${abbreviation} created.`,
       });
     if (duplicateAbbreviation(error))
-      return res
-        .status(409)
-        .json({
-          code: 2,
-          message: "This zone abbreviation is already in use.",
-        });
+      return res.status(409).json({
+        code: 2,
+        message: "This zone abbreviation is already in use.",
+      });
     if (error.code !== "ER_DUP_ENTRY")
       return res
         .status(500)

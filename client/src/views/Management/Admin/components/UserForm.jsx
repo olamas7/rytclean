@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react';
 import PropTypes from 'prop-types';
 import { Controller, FormProvider, useForm } from 'react-hook-form';
 import { Box, Checkbox, FormControlLabel, Grid, MenuItem, Stack, Typography } from '@mui/material';
-import { allowedStaffCardIds, defaultMenuAccessForRole, setMenuGroupAccess, staffMenuGroups } from 'constants/menuAccess';
+import { allowedStaffCardIds, defaultMenuAccessForRole, eligibleStaffCardIds, setMenuGroupAccess, staffMenuGroups } from 'constants/menuAccess';
 import { RHFTextField } from 'utils/controls/ReactHookForms';
 import { LdButton } from 'utils/myButtons';
 import { passwordRules } from 'utils/passwordPolicy';
@@ -28,8 +28,9 @@ const UserForm = ({ initialValues, mode, onSubmit, loading, onCancel, open }) =>
     const selectedTitle = watch('workTitle');
     const resolveRole = (title) => title === defaultValues.workTitle && initialValues?.role ? initialValues.role : roleByTitle[title];
     const role = resolveRole(selectedTitle);
-    const eligibleIds = allowedStaffCardIds(role);
+    const eligibleIds = eligibleStaffCardIds(role);
     const ids = [...eligibleIds];
+    const legacyIds = allowedStaffCardIds(role);
     const isAdmin = role === 'Admin' || role === 'Super Admin';
     const isSelf = Boolean(initialValues?.id && String(initialValues.id) === localStorage.getItem('userMID'));
     const submit = ({ menuAccess, ...values }) => onSubmit(menuAccess == null || role === 'Super Admin' ? values
@@ -89,7 +90,7 @@ const UserForm = ({ initialValues, mode, onSubmit, loading, onCancel, open }) =>
                     {role === 'Super Admin' ? <Typography variant="body2">Super Admin accounts retain all staff menus for recovery.</Typography>
                         : <Controller name="menuAccess" control={control} render={({ field }) => {
                             const required = isAdmin ? ['admin-users'] : [];
-                            const selected = ids.filter((id) => field.value == null || field.value.includes(id) || required.includes(id));
+                            const selected = ids.filter((id) => (field.value == null ? legacyIds.has(id) : field.value.includes(id)) || required.includes(id));
                             return <Stack spacing={1.5}>
                                 <Typography variant="caption" color="text.secondary">Selecting a different role checks that role’s default cards. You can add or remove cards before saving.</Typography>
                                 <LdButton variant="outlined" sx={{ alignSelf: 'flex-start' }} disabled={loading}

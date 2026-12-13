@@ -282,9 +282,14 @@ async function setupDatabase() {
     await migrateSubscriptionPricing(connection);
     await migrateStandardBinPlan(connection);
     await migrateBillingAccounts(connection);
+    await require('./migrations/prepaidAnniversaryBilling')(connection);
+    await require('./migrations/billingVerificationMode')(connection);
+    await require('./migrations/bulkBillingStatus')(connection);
     await migrateSmsNotifications(connection);
     await migrateSmsCampaigns(connection);
     await migrateFleetOperations(connection);
+    await require('./migrations/tallyBilling')(connection);
+    await require('./migrations/tallyStandardFallback')(connection);
     await migrateFuelRegister(connection);
     await migrateCustomerPayments(connection);
     await require('./migrations/paymentCorrections')(connection);

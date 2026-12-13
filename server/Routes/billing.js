@@ -1,7 +1,8 @@
 const express = require('express');
 const { runQuery, withTransaction } = require('../db');
-const { activateSubscription, postEntry, runBilling, lockCustomer, today, dateText, nextMonth } = require('../services/billingAccounts');
+const { activateSubscription, postEntry, runBilling, lockCustomer, today, dateText, billEligibleFrom, prepaidServiceStatus, bulkBillingAccounts, updateBillingGroup } = require('../services/billingAccounts');
 const { listCorrections, requestCorrection, reviewCorrection, reviewRoles } = require('../services/paymentCorrections');
+const tally = require('../services/tallyBilling');
 const router = express.Router();
 
 router.use((req, res, next) => ['Admin', 'Super Admin', 'Manager', 'Accountant'].includes(req.user?.role)
@@ -27,9 +28,41 @@ const invoiceData = (row) => {
   const settled = Number(row.settled_cents);
   const outstanding = row.voided ? 0 : Math.max(0, amount - settled);
   return { ...row, id: String(row.id), customerId: row.customerId, amountCents: amount, settledCents: settled, outstandingCents: outstanding,
+    tallyBins: row.tally_bins == null ? null : Number(row.tally_bins), tallyRateCents: row.tally_bins == null ? null : Number(row.rate_cents),
     periodStart: dateText(row.period_start), periodEnd: dateText(row.period_end), serviceStart: dateText(row.service_start), issuedOn: dateText(row.issued_on), dueOn: dateText(row.due_on),
     status: row.voided ? 'voided' : !outstanding ? 'paid' : dateText(row.due_on) < today() ? 'overdue' : settled > 0 ? 'partially paid' : 'unpaid' };
 };
+
+async function linkTallyPickups(invoices, read) {
+  if (!invoices.some(({ tallyBins }) => tallyBins != null)) return invoices;
+  const ids = invoices.filter(({ tallyBins }) => tallyBins != null).map(({ id }) => id);
+  const pickups = await read(`SELECT CAST(invoice_id AS CHAR) AS invoiceId, DATE_FORMAT(collected_on, '%Y-%m-%d') AS date, bins
+    FROM tally_pickups WHERE invoice_id IN (?) ORDER BY collected_on, id`, [ids]);
+  const groups = new Map();
+  for (const { invoiceId, ...pickup } of pickups) {
+    if (!groups.has(invoiceId)) groups.set(invoiceId, []);
+    groups.get(invoiceId).push(pickup);
+  }
+  return invoices.map((invoice) => invoice.tallyBins == null ? invoice : { ...invoice, tallyPickups: groups.get(invoice.id) || [] });
+}
+
+const tallyId = (value) => {
+  if (!/^[1-9]\d{0,18}$/.test(value) || BigInt(value) > 9223372036854775807n) throw Object.assign(new Error('Choose a valid Tally record.'), { status: 400 });
+  return value;
+};
+router.get('/tally/requests', handle(async (req, res) => res.set('Cache-Control', 'private, no-store').json({ code: 1, data: await tally.listRequests() })));
+router.get('/tally/requests/:id', handle(async (req, res) => res.set('Cache-Control', 'private, no-store').json({ code: 1, data: await tally.reviewRequest(tallyId(req.params.id)) })));
+router.post('/tally/requests/:id/review', handle(async (req, res) => {
+  res.json({ code: 1, data: await tally.decideRequest(tallyId(req.params.id), req.body || {}, req.user.user_id) });
+}));
+router.get('/tally/pickups', handle(async (req, res) => res.set('Cache-Control', 'private, no-store').json({ code: 1, data: await tally.listPickups(req.query.search ?? '') })));
+router.get('/customers/:id/tally-history', handle(async (req, res) => res.set('Cache-Control', 'private, no-store').json({
+  code: 1, data: await tally.pickupHistory(req.params.id, req.query)
+})));
+router.patch('/tally/pickups/:id', handle(async (req, res) => {
+  await tally.correctPickup(tallyId(req.params.id), req.body || {}, req.user.user_id);
+  res.json({ code: 1, message: 'Pickup correction saved.' });
+}));
 
 router.get('/accounts', handle(async (req, res) => {
   const rows = await query(`SELECT c.customer_code AS id, UPPER(c.full_name) AS fullName, c.phone, c.status AS customerStatus, p.name AS planName,
@@ -45,10 +78,21 @@ router.get('/accounts', handle(async (req, res) => {
   return res.json({ code: 1, data: rows.map((row) => ({ ...row, balanceCents: Number(row.balanceCents), overdueCents: Number(row.overdueCents) })) });
 }));
 
+router.get('/subscription-status', handle(async (req, res) => {
+  const [accounts, [settings]] = await Promise.all([bulkBillingAccounts(), query('SELECT billing_live FROM billing_settings WHERE id = 1')]);
+  return res.set('Cache-Control', 'private, no-store').json({ code: 1, data: { accounts, billingLive: Boolean(settings?.billing_live) } });
+}));
+
+router.post('/subscription-status', handle(async (req, res) => {
+  const { action, selection } = req.body || {};
+  const data = await updateBillingGroup(action, selection, req.user.user_id);
+  return res.json({ code: 1, data });
+}));
+
 router.get('/invoices', handle(async (req, res) => {
   const rows = await query(`SELECT i.*, c.customer_code AS customerId, UPPER(c.full_name) AS fullName
     FROM billing_invoices i JOIN customers c ON c.id = i.customer_id ORDER BY i.id DESC`);
-  return res.json({ code: 1, data: rows.map(invoiceData) });
+  return res.json({ code: 1, data: await linkTallyPickups(rows.map(invoiceData), query) });
 }));
 
 router.get('/payments', handle(async (req, res) => {
@@ -104,6 +148,7 @@ router.get('/customers/:id/account', handle(async (req, res) => {
   const data = await withTransaction(async (connection) => {
     const customer = await lockCustomer(connection, req.params.id);
     const [subscriptions] = await connection.query('SELECT * FROM billing_subscriptions WHERE customer_id = ?', [customer.id]);
+    const [[settings]] = await connection.query('SELECT billing_live, billing_live_from FROM billing_settings WHERE id = 1');
     const [plan] = await connection.query(`SELECT p.plan_code AS planId, p.name AS planName FROM customer_plan_history h JOIN plans p ON p.id = h.plan_id WHERE h.customer_id = ? AND h.effective_from <= UTC_DATE() ORDER BY h.effective_from DESC LIMIT 1`, [customer.id]);
     const [pending] = await connection.query(`SELECT p.plan_code AS planId, p.name AS planName, DATE_FORMAT(h.effective_from, '%Y-%m-%d') AS effectiveFrom
       FROM customer_plan_history h JOIN plans p ON p.id = h.plan_id WHERE h.customer_id = ? AND h.effective_from > UTC_DATE() ORDER BY h.effective_from LIMIT 1`, [customer.id]);
@@ -124,15 +169,19 @@ router.get('/customers/:id/account', handle(async (req, res) => {
         reassignedCredit: Boolean(entry.reassignedCredit) };
     });
     const [invoiceRows] = await connection.query('SELECT * FROM billing_invoices WHERE customer_id = ? ORDER BY id DESC', [customer.id]);
-    const invoices = invoiceRows.map(invoiceData);
+    const [[tallyRecords]] = await connection.query('SELECT EXISTS(SELECT 1 FROM tally_pickups WHERE customer_id = ?) AS hasHistory', [customer.id]);
+    const invoices = await linkTallyPickups(invoiceRows.map(invoiceData), async (sql, params) => (await connection.query(sql, params))[0]);
     const activeEntries = entries.filter((entry) => !entry.reverses_entry_id && !reversed.has(String(entry.id)));
     const sub = subscriptions[0];
     return { customer: { id: customer.customer_code, fullName: customer.full_name.toUpperCase(), phone: customer.phone, status: customer.status, joinedDate: dateText(customer.joined_date || customer.created_at), planId: plan[0]?.planId || customer.plan_code, planName: plan[0]?.planName || customer.plan_code },
       subscription: { status: sub?.status || 'needs_review', holdReason: sub?.hold_reason, serviceStart: sub?.service_start ? dateText(sub.service_start) : null,
         nextCycleStart: sub?.next_cycle_start ? dateText(sub.next_cycle_start) : null, firstMonthPolicy: sub?.first_month_policy,
-        billEligibleFrom: sub?.status === 'active' && sub.next_cycle_start ? nextMonth(dateText(sub.next_cycle_start)) : null,
+         billEligibleFrom: sub?.status === 'active' ? billEligibleFrom(sub) : null, prepaid: Boolean(sub?.prepaid_anniversary),
+         serviceStatus: await prepaidServiceStatus(connection, sub, customer), billingLive: Boolean(settings?.billing_live), anniversaryCutover: Boolean(settings?.billing_live_from),
+         canSwitchToUpfront: Boolean(settings?.billing_live_from && sub?.status === 'active' && !sub.prepaid_anniversary && !sub.tally_start),
+         tallyStartsOn: sub?.tally_start ? dateText(sub.tally_start) : null,
         cycleAmountCents: sub?.cycle_amount_cents === null || !sub ? null : Number(sub.cycle_amount_cents) },
-      pendingPlan: pending[0] || null, statement, invoices,
+       pendingPlan: pending[0] || null, statement, invoices, hasTallyHistory: Boolean(tallyRecords.hasHistory),
       summary: { balanceCents: balance, owingCents: Math.max(0, balance), creditCents: Math.max(0, -balance),
         totalBilledCents: invoices.filter((invoice) => !invoice.voided).reduce((sum, invoice) => sum + invoice.amountCents, 0),
         totalPaidCents: activeEntries.filter((entry) => entry.entry_type === 'payment').reduce((sum, entry) => sum + Number(entry.credit_cents), 0),
@@ -142,8 +191,10 @@ router.get('/customers/:id/account', handle(async (req, res) => {
 }));
 
 router.post('/customers/:id/activate', handle(async (req, res) => {
-  await activateSubscription(req.params.id, req.body.serviceStart, req.user.user_id);
-  return res.json({ code: 1, message: 'Monthly billing activated from the selected service date.' });
+  const result = await activateSubscription(req.params.id, req.body.serviceStart, req.user.user_id);
+  return res.json({ code: 1, message: result.invoice ? `First upfront bill issued: ${result.invoice.reference}. Service requires a settled bill.`
+    : result.tally ? `Tally Billing resumes from ${result.serviceStart}. No earlier bills were created.`
+      : result.prepaid ? `First upfront bill scheduled for ${result.serviceStart}. No earlier bills were created.` : 'Monthly billing activated from the selected service date.' });
 }));
 router.post('/customers/:id/entries', handle(async (req, res) => {
   const data = await postEntry(req.params.id, req.body, req.user.user_id);
@@ -151,6 +202,6 @@ router.post('/customers/:id/entries', handle(async (req, res) => {
 }));
 router.post('/run', handle(async (req, res) => {
   const data = await runBilling(req.user.user_id, req.body.customerId || null);
-  return res.json({ code: 1, data, message: `${data.created} bills created. ${data.skipped.length} accounts were held/skipped during this run. Only completed monthly service periods were considered.${data.batchLimitReached ? ' Batch limit reached; run again to process any remaining due accounts.' : ''}` });
+  return res.json({ code: 1, data, message: `${data.created} bills created. ${data.skipped.length} accounts were held/skipped during this run.${data.batchLimitReached ? ' Batch limit reached; run again to process any remaining due accounts.' : ''}` });
 }));
 module.exports = router;

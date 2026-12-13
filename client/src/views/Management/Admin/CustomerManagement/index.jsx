@@ -78,7 +78,7 @@ const CustomerManagement = ({ inSupport = false, inObservedBins = false }) => {
     const selectedCustomer = customer?.id === customerId ? customer : null;
     const formPanel = useRef(null);
     const [allMapOpen, setAllMapOpen] = useState(false);
-    const [savedTag, setSavedTag] = useState('');
+    const [registration, setRegistration] = useState(null);
     const [loading, setLoading] = useState(true);
     const [optionsLoading, setOptionsLoading] = useState(true);
     const [optionsError, setOptionsError] = useState('');
@@ -181,7 +181,7 @@ const CustomerManagement = ({ inSupport = false, inObservedBins = false }) => {
             if (response.code !== 1) throw new Error(response.message || 'Unable to save customer.');
             // Close after a confirmed save; refresh failure must not encourage duplicate creation.
             inline.close();
-            if (formMode === 'create' && response.data?.id) setSavedTag(response.data.id);
+            if (formMode === 'create' && response.data?.id) setRegistration(response.data);
             else setFeedback({ type: 'success', message: response.message || 'Customer saved successfully.' });
             setRevision((value) => value + 1);
         } catch (err) {
@@ -325,13 +325,19 @@ const CustomerManagement = ({ inSupport = false, inObservedBins = false }) => {
                  </>} actions={<LdButton variant="text" onClick={() => { setQuery(''); setSearch(''); setFilters(emptyFilters); changePage({}); }}>Reset</LdButton>} />}
             />
             {inField && <Box sx={{ mt: 3 }}><TodayFieldWork revision={revision} onEdit={openForm} editDisabled={!tracker.ready} /></Box>}
-            <Dialog open={Boolean(savedTag)} onClose={() => setSavedTag('')} fullWidth maxWidth="xs" aria-labelledby="registered-tag-title">
+            <Dialog open={Boolean(registration)} onClose={() => setRegistration(null)} fullWidth maxWidth="xs" aria-labelledby="registered-tag-title">
                 <DialogTitle id="registered-tag-title">Customer Registered</DialogTitle>
                 <DialogContent>
                     <Typography variant="body2">Customer Tag ID</Typography>
-                    <Typography variant="h2" sx={{ overflowWrap: 'anywhere', userSelect: 'all' }}>{savedTag}</Typography>
+                    <Typography variant="h2" sx={{ overflowWrap: 'anywhere', userSelect: 'all' }}>{registration?.id}</Typography>
+                    {registration?.firstBill && <Stack spacing={1} sx={{ mt: 2 }}>
+                        <Typography variant="h4">First month: {formatCurrency(registration.firstBill.amountCents / 100)}</Typography>
+                        <Typography>{formatDate(registration.firstBill.periodStart)} – {formatDate(registration.firstBill.periodEnd)}</Typography>
+                        <Typography>Bill {registration.firstBill.reference} · Due {formatDate(registration.firstBill.dueOn)}</Typography>
+                        {registration.firstBill.amountCents > 0 && <Alert severity="info">Service starts after the bill is settled. The client can pay with their tag online, or billing staff can record a payment received in Client Billing.</Alert>}
+                    </Stack>}
                 </DialogContent>
-                <DialogActions><LdButton onClick={() => setSavedTag('')} autoFocus>Done</LdButton></DialogActions>
+                <DialogActions><LdButton onClick={() => setRegistration(null)} autoFocus>Done</LdButton></DialogActions>
             </Dialog>
             <FullscreenDialog open={allMapOpen} onClose={() => setAllMapOpen(false)} title="Customer Locations">
                 {allMapOpen && <Suspense fallback={<Skeleton height={320} aria-label="Loading customer map" />}><CustomerLocationsMap initialFilters={filters} initialQuery={query}

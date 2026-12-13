@@ -6,7 +6,7 @@ import Loadable from 'ui-component/Loadable';
 import { MainProvider } from 'utils/context/MainContextMenu';
 import { appRoutes } from 'constants/appRoutes';
 import { allAppPages } from 'constants/appPages';
-import { workspaceMenus } from 'constants/workspaceMenus';
+import { movedAccountantPanels, workspaceMenus } from 'constants/workspaceMenus';
 import WorkspaceMenu, { LegacyStaffPage, LegacyWorkspacePage } from 'ui-component/WorkspaceMenu';
 import ProtectedRoute from './checkAuth/protectRoutes';
 
@@ -27,7 +27,9 @@ const UserManager = Loadable(lazy(() => import('views/Management/Admin/UserManag
 const CustomerManagement = Loadable(lazy(() => import('views/Management/Admin/CustomerManagement')));
 const ClientBilling = Loadable(lazy(() => import('views/Management/Accountant/BillingWorkspace')));
 const SmsNotifications = Loadable(lazy(() => import('views/Management/Admin/SmsNotifications')));
-const PlanChangeRequests = Loadable(lazy(() => import('views/Management/Admin/PlanChangeRequests')));
+const PlanChangeRequests = Loadable(lazy(() => import('views/Management/Accountant/PlanChangeRequests')));
+const TallyBilling = Loadable(lazy(() => import('views/Management/Accountant/TallyBilling')));
+const RecordBinPickup = Loadable(lazy(() => import('views/Management/Fleet/RecordBinPickup')));
 const PickupManagement = Loadable(lazy(() => import('views/Management/Admin/PickupManagement')));
 const DriverAssignment = Loadable(lazy(() => import('views/Management/Admin/DriverAssignment')));
 const ZonesRoutes = Loadable(lazy(() => import('views/Management/Admin/ZonesRoutes')));
@@ -57,7 +59,9 @@ const buildPageElement = (page) => {
     if (page.path === appRoutes.management.admin.enumeration) return <EnumerationWorkspace key="visits" />;
     if (page.path === appRoutes.management.admin.enumerationReview) return <CustomerEnumerationReview />;
     if (page.path === appRoutes.management.admin.fieldOperations) return <FieldOperations />;
-    if (page.path === appRoutes.management.admin.planRequests) return <PlanChangeRequests />;
+    if (page.path === appRoutes.management.accountant.planRequests) return <PlanChangeRequests />;
+    if (page.path === appRoutes.management.accountant.tally) return <TallyBilling />;
+    if (page.path === appRoutes.management.driver.tally) return <RecordBinPickup />;
     if (page.path === appRoutes.admin.configuration) {
         return <Configuration />;
     }
@@ -106,7 +110,7 @@ const buildPageElement = (page) => {
         return <CustomerManagement />;
     }
 
-    if (page.path === appRoutes.management.admin.billing) {
+    if (page.path === appRoutes.management.accountant.billing) {
         return <ClientBilling />;
     }
 
@@ -211,6 +215,11 @@ const workspaceChildren = workspaceMenus.map((workspace) => ({
     path: workspace.path.replace(/^\//, ''),
     element: <WorkspaceMenu workspace={workspace} panels={Object.fromEntries(workspace.cards.map((card) => [card.id, pageElements.get(card.path)]))} />
 }));
+const accountantWorkspace = workspaceMenus.find(({ key }) => key === 'accountant');
+const movedAccountantChildren = Object.entries(movedAccountantPanels).map(([path, id]) => ({
+    path: path.replace(/^\//, ''),
+    element: <LegacyWorkspacePage workspace={accountantWorkspace} card={accountantWorkspace.cards.find((card) => card.id === id)} />
+}));
 
 const MainRoutes = {
     path: '/',
@@ -222,6 +231,7 @@ const MainRoutes = {
         },
         ...appPageChildren,
         ...workspaceChildren,
+        ...movedAccountantChildren,
         {
             path: appRoutes.management.support.users.replace(/^\//, ''),
             element: <SupportWorkspace legacy="users" />

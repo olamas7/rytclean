@@ -54,6 +54,8 @@ export default function CustomerAccountOverview({ mode = 'dashboard' }) {
             .finally(() => { lock.current = false; setSaving(false); });
     };
     const print = (entry) => { try { printPaymentReceipt(account.customer, entry); } catch (err) { setError(err.message); } };
+    const tallyStart = account?.subscription.tallyStartsOn;
+    const tallyActive = tallyStart && tallyStart <= new Date().toISOString().slice(0, 10);
     if (!customerLogin) return <Box sx={{ p: 2 }}><PageHeader title={titles[mode]} /><Alert severity="info">Use your verified customer login to view your personal account. Staff can review customer accounts in Client Billing.</Alert></Box>;
     return <Box sx={{ p: { xs: 1, md: 2 } }}><Stack spacing={2}>
         <PageHeader title={inline.view ? 'Request Plan Change' : titles[mode]} description={account ? `${account.customer.fullName} · ${account.customer.id}` : descriptions[mode]} inlineNavigation={inline.navigation} actions={!inline.view && <><LdButton variant="outlined" loading={loading} onClick={load}>Refresh</LdButton><LdButton component={Link} to="/pay">Make Payment</LdButton></>} />
@@ -75,11 +77,14 @@ export default function CustomerAccountOverview({ mode = 'dashboard' }) {
             </Stack></Paper> : <>
                 <Grid container spacing={2}>{[['Amount Owing', account.balance.owingCents], ['Available Credit', account.balance.creditCents], ['Overdue', account.balance.overdueCents], ['Total Paid', account.balance.totalPaidCents]].map(([label, value]) => <Grid key={label} item xs={12} sm={6} lg={3}><Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Typography variant="body2">{label}</Typography><Typography variant="h3">{money(value)}</Typography></Paper></Grid>)}</Grid>
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}>
-                    <Typography variant="h3">{account.plan?.name || 'Plan needs office review'}</Typography>
-                    {account.plan && <Typography>{money(account.plan.amountCents)} / {account.plan.billingCycle}{account.plan.customRate ? ' · Agreed rate' : ''} · {account.plan.pickupFrequency} pickup(s) per week</Typography>}
+                     <Typography variant="h3">{tallyActive ? 'Tally Billing' : account.plan?.name || 'Plan needs office review'}</Typography>
+                     {tallyStart && <Typography>Tally starts {formatDate(tallyStart)}. Each bill uses GH₵30 per bin emptied, or your agreed monthly amount if no pickups were recorded.</Typography>}
+                     {!tallyActive && account.plan && <Typography>{money(account.plan.amountCents)} / {account.plan.billingCycle}{account.plan.customRate ? ' · Agreed rate' : ''} · {account.plan.pickupFrequency} pickup(s) per week</Typography>}
                     <Typography>Billing: {account.subscription.status.replaceAll('_', ' ')}</Typography>
-                    {account.subscription.nextBillEligible && <Typography>Next bill eligible: {formatDate(account.subscription.nextBillEligible)}</Typography>}
-                    {account.subscription.cycleAmountCents != null && <Typography>Unbilled cycle from {formatDate(account.subscription.cycleStart)} · Frozen rate: {money(account.subscription.cycleAmountCents)}</Typography>}
+                     {account.subscription.nextBillEligible && <Typography>{account.subscription.prepaid && !tallyActive ? 'Next renewal' : 'Next bill eligible'}: {formatDate(account.subscription.nextBillEligible)}</Typography>}
+                    {account.subscription.serviceStatus === 'awaiting_payment' && <Alert severity="info">Pay the outstanding service bill before collection can begin or resume.</Alert>}
+                    {account.subscription.serviceStatus === 'scheduled' && <Alert severity="info">Collection starts on the scheduled date if the first bill is settled.</Alert>}
+                     {!tallyActive && account.subscription.cycleAmountCents != null && <Typography>Unbilled cycle from {formatDate(account.subscription.cycleStart)} · Frozen rate: {money(account.subscription.cycleAmountCents)}</Typography>}
                     {account.subscription.holdReason && <Alert severity="warning">{account.subscription.holdReason}</Alert>}
                     {account.subscription.status !== 'active' && <Typography variant="body2">The office must review/activate billing. No historical debt is inferred from the plan price.</Typography>}
                     {account.pendingPlan && <Alert severity="info">Approved plan: {account.pendingPlan.name} from {formatDate(account.pendingPlan.effectiveDate)}.</Alert>}
@@ -93,7 +98,9 @@ export default function CustomerAccountOverview({ mode = 'dashboard' }) {
                     { id: 'actions', label: 'Receipt', render: (entry) => <TableActionButton label={`Print receipt ${entry.id}`} icon={<Print />} onClick={() => print(entry)} /> }
                 ]} toolbar={<TableToolbar title="Latest 5 Payments" count={account.payments.length} />} />
                 <AppTable ariaLabel="Customer outstanding invoices" rows={account.invoices} pagination={false} emptyTitle="No outstanding invoices" columns={[
-                    { id: 'reference', label: 'Invoice', render: (invoice) => <TablePrimaryText primary={invoice.reference} secondary={`${formatDate(invoice.periodStart)} – ${formatDate(invoice.periodEnd)}`} /> },
+                     { id: 'reference', label: 'Invoice', render: (invoice) => <TablePrimaryText primary={invoice.reference} secondary={
+                         `${formatDate(invoice.periodStart)} – ${formatDate(invoice.periodEnd)}${invoice.tallyBins === 0 ? ' · Agreed monthly charge (no pickups)' :
+                             invoice.tallyBins != null ? ` · ${invoice.tallyBins} bins × ${money(invoice.tallyRateCents)}` : ''}`} /> },
                     { id: 'outstandingCents', label: 'Outstanding', render: (invoice) => money(invoice.outstandingCents) },
                     { id: 'dueOn', label: 'Due Date', render: (invoice) => formatDate(invoice.dueOn) }
                 ]} toolbar={<TableToolbar title="Oldest 5 Outstanding Invoices" count={account.invoices.length} />} />

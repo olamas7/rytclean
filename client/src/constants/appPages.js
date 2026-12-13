@@ -13,7 +13,7 @@ export const customerPages = [
 
 export const managementPages = [
     { path: appRoutes.management.admin.customers, title: 'Customer Management', section: 'Manager' },
-    { path: appRoutes.management.admin.billing, title: 'Client Billing', section: 'Manager' },
+    { path: appRoutes.management.accountant.billing, title: 'Client Billing', section: 'Accountant' },
     { path: appRoutes.management.admin.sms, title: 'SMS Notifications', section: 'Manager' },
     { path: appRoutes.management.admin.dashboard, title: 'Manager Dashboard', section: 'Manager' },
     { path: appRoutes.management.admin.settings, title: 'Settings', section: 'Manager' },
@@ -29,11 +29,13 @@ export const managementPages = [
     { path: appRoutes.management.driver.assignedPickups, title: 'Assigned Pickups', section: 'Driver' },
     { path: appRoutes.management.driver.pickupDetail, title: 'Pickup Detail', section: 'Driver' },
     { path: appRoutes.management.driver.route, title: 'Route', section: 'Driver' },
+    { path: appRoutes.management.driver.tally, title: 'Record Bin Pickup', section: 'Supervisor / Driver' },
     { path: appRoutes.management.accountant.dashboard, title: 'Accountant Dashboard', section: 'Accountant' },
     { path: appRoutes.management.accountant.payments, title: 'Payments Management', section: 'Accountant' },
     { path: appRoutes.management.accountant.invoices, title: 'Invoices', section: 'Accountant' },
     { path: appRoutes.management.accountant.fuel, title: 'Fuel & Cheques', section: 'Accountant' },
-    { path: appRoutes.management.admin.planRequests, title: 'Plan Change Requests', section: 'Manager' },
+    { path: appRoutes.management.accountant.planRequests, title: 'Plan Change Requests', section: 'Accountant' },
+    { path: appRoutes.management.accountant.tally, title: 'Tally Billing', section: 'Accountant' },
     { path: appRoutes.management.accountant.reports, title: 'Financial Reports', section: 'Accountant' },
     { path: appRoutes.management.support.dashboard, title: 'Support', section: 'Support' },
     { path: appRoutes.management.support.tickets, title: 'Ticket Management', section: 'Support' },

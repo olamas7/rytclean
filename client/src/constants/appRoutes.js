@@ -17,9 +17,7 @@ export const appRoutes = {
             settings: '/management/admin/settings',
             users: '/management/admin/users',
             customers: '/management/admin/customers',
-            billing: '/management/manager/billing',
             sms: '/management/manager/sms-notifications',
-            planRequests: '/management/manager/plan-requests',
             pickups: '/management/admin/pickups',
             assignments: '/management/admin/assignments',
             routes: '/management/admin/routes',
@@ -30,12 +28,16 @@ export const appRoutes = {
             fieldOperations: '/management/operations/field-tracking'
         },
         driver: {
+            tally: '/management/driver/record-bin-pickup',
             dashboard: '/management/driver/dashboard',
             assignedPickups: '/management/driver/assigned-pickups',
             pickupDetail: '/management/driver/pickup-detail',
             route: '/management/driver/route'
         },
         accountant: {
+            tally: '/management/accountant/tally-billing',
+            billing: '/management/accountant/billing',
+            planRequests: '/management/accountant/plan-requests',
             dashboard: '/management/accountant/dashboard',
             payments: '/management/accountant/payments',
             invoices: '/management/accountant/invoices',

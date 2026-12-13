@@ -3,8 +3,8 @@ const { performance } = require('node:perf_hooks');
 const { runQuery, withTransaction } = require('../db');
 const { receiveCustomerPhotos, receiveDraftPhoto, storePhoto, removePhoto, photoPath, BIN_PHOTO_DIRECTORY } = require('../utils/customerHousePhoto');
 const { stageCustomerPhoto, attachCustomerPhotos, discardCustomerPhoto, validUploadId } = require('../services/customerPhotoUploads');
-const { enrolCustomer, schedulePlan, dateText, fail, moneyCents, planAt, saveCustomerRate, audit } = require('../services/billingAccounts');
-const { nextMonthStart, resolvePlanPrice } = require('../services/planPricing');
+const { enrolCustomer, schedulePlan, dateText, fail, moneyCents, planAt, saveCustomerRate, audit, nextTermsDate } = require('../services/billingAccounts');
+const { resolvePlanPrice } = require('../services/planPricing');
 const { STANDARD_PLAN_CODE, quantityHundredths, standardEstimateCents } = require('../utils/standardBins');
 const { normalizeAbbreviation } = require('../utils/zoneCustomerTags');
 const router = express.Router();
@@ -377,9 +377,9 @@ const saveCustomer = async (req, res) => {
               const standard = currentPlan === STANDARD_PLAN_CODE;
               if ((pendingPlan && !(standard && pendingPlan === STANDARD_PLAN_CODE)) || changingPlan) throw fail('Save plan changes separately. Rates can only be adjusted for an existing plan without a scheduled switch.');
               if (standard && customAmount === null) throw fail('Enter an agreed monthly amount for the Standard Plan.');
-              let effective = nextMonthStart();
-              if (standard && retainPlan) {
-                const [[billing]] = await connection.query('SELECT status, service_start FROM billing_subscriptions WHERE customer_id = ?', [customer.id]);
+               const [[billing]] = await connection.query('SELECT * FROM billing_subscriptions WHERE customer_id = ?', [customer.id]);
+               let effective = nextTermsDate(billing);
+               if (standard && retainPlan) {
                 if (billing?.status === 'needs_review' && !billing.service_start) effective = values.joinedDate > today() ? values.joinedDate : today();
               }
               const plan = await planAt(connection, customer.id, standard ? effective : today());
@@ -413,18 +413,19 @@ const saveCustomer = async (req, res) => {
              agreed = standardEstimateCents(moneyCents(price.amount), standardHundredths);
              if (!Number.isSafeInteger(agreed) || agreed > 9999999999) throw fail('The estimated price exceeds the supported amount. Enter an agreed amount.');
            }
-           await enrolCustomer(connection, { id: created.insertId, customer_code: id, plan_code: values.planId, joined_date: values.joinedDate, status: values.status }, req.user.user_id, agreed);
+            const firstBill = await enrolCustomer(connection, { id: created.insertId, customer_code: id, plan_code: values.planId, joined_date: values.joinedDate,
+              status: values.status, phone: values.phone, full_name: values.fullName }, req.user.user_id, agreed);
            await audit(connection, req.user.user_id, 'REGISTER_CUSTOMER', {
              customerId: id, hasName: Boolean(values.fullName), hasPhone: /^\d{10}$/.test(values.phone), hasGps: true, binCount,
                idSource: existingTagId ? 'existing_tag' : 'generated', customPlanBinCount,
                planBinCount: customPlanBinCount ?? selection.chosenBins, ...photoEvidence(attached)
           });
           await require('../services/smsNotifications').enqueue(connection, 'registration', { id: created.insertId, customer_code: id, full_name: values.fullName, phone: values.phone }, `registration:${created.insertId}`);
-           return { previousPhotos: [], planEffectiveDate: null };
+            return { previousPhotos: [], planEffectiveDate: null, firstBill };
         });
          await Promise.all(saved.previousPhotos.map(([key, directory]) => removePhoto(key, directory)));
          res.set('Server-Timing', `multipart;dur=${req.customerPhotoMs.toFixed(1)}, save;dur=${(performance.now() - saveStarted).toFixed(1)}`);
-         return res.json({ code: 1, data: { id, planEffectiveDate: saved.planEffectiveDate }, message: saved.planEffectiveDate
+          return res.json({ code: 1, data: { id, planEffectiveDate: saved.planEffectiveDate, ...(saved.firstBill && { firstBill: saved.firstBill }) }, message: saved.planEffectiveDate
            ? `Customer saved. Plan change takes effect on ${saved.planEffectiveDate}.`
            : saved.rateEffectiveDate ? `Customer saved. The agreed rate applies from ${saved.rateEffectiveDate}.`
            : editing ? 'Customer updated successfully.' : `Customer ${id} created successfully.` });

@@ -53,7 +53,8 @@ export default function RunDetail({ runId, onOpen, readOnly = false }) {
     const columns = [
         { id: 'stop_order', label: 'Stop' },
         { id: 'customer_name', label: 'Customer', render: (stop) => <TablePrimaryText primary={stop.customer_name} secondary={`${stop.customer_code} · ${stop.address}`} /> },
-        { id: 'status', label: 'Collection', render: (stop) => <StatusBadge label={stop.status.replaceAll('_', ' ')} /> },
+        { id: 'status', label: 'Collection', render: (stop) => <TablePrimaryText primary={<StatusBadge label={stop.status.replaceAll('_', ' ')} />}
+            secondary={stop.tallyBins != null ? `${stop.tallyBins} Tally bins` : undefined} /> },
         { id: 'complaint', label: 'Attention / Evidence', render: (stop) => <TablePrimaryText primary={stop.complaint ? 'OPEN COMPLAINT · Photo required' : stop.photo_required ? 'Photo required for this assignment' : 'Photo optional'} secondary={stop.complaint_note || stop.note || (stop.visited_at ? `Visited ${timestamp(stop.visited_at)}` : '')} /> },
         { id: 'actions', label: 'Actions', render: (stop) => <Stack direction="row" spacing={1}>
             {driver && !readOnly && run.status === 'started' && ['pending', 'visited'].includes(stop.status) && <LdButton variant="outlined" onClick={() => { gps.stop(); onOpen('confirm', { run: runId, stop: stop.id }); }}>Confirm Visit</LdButton>}

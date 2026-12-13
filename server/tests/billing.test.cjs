@@ -83,7 +83,7 @@ function load(relative) {
     if (name === 'mysql2/promise' && filename === path.join(root, 'db.js')) return { createPool: () => isolatedPool };
     const resolved = nativeRequire.resolve(name);
     const local = ['db.js', 'services/customerPayments.js', 'Routes/customerPayments.js', 'services/fuelRegister.js', 'services/fleetOperations.js', 'services/fleetGeometry.js', 'utils/pickupEvidence.js', 'Routes/fleet.js', 'services/billingAccounts.js', 'services/planPricing.js', 'services/smsNotifications.js', 'services/smsCampaigns.js', 'services/smsTemplates.js', 'Routes/smsNotifications.js', 'Routes/smsSettings.js', 'Routes/adminSetup.js', 'Routes/clientCategories.js', 'Routes/billing.js', 'Routes/customers.js', 'Routes/plans.js', 'Routes/billingSettings.js', 'middleware/verifyJWT.js'].map((file) => path.join(root, file));
-    const portalLocal = ['services/customerAccess.js', 'services/customerPortal.js', 'services/customerPhotoUploads.js', 'Routes/customerPortal.js', 'Routes/enumerationReports.js', 'Routes/enumeration.js', 'Routes/fieldWork.js', 'Routes/logins.js', 'utils/passwords.js', 'utils/sessionTokens.js', 'utils/customerHousePhoto.js', 'middleware/requestLimit.js'].map((file) => path.join(root, file));
+    const portalLocal = ['services/tallyBilling.js', 'services/customerAccess.js', 'services/customerPortal.js', 'services/customerPhotoUploads.js', 'Routes/customerPortal.js', 'Routes/enumerationReports.js', 'Routes/enumeration.js', 'Routes/fieldWork.js', 'Routes/logins.js', 'utils/passwords.js', 'utils/sessionTokens.js', 'utils/customerHousePhoto.js', 'middleware/requestLimit.js'].map((file) => path.join(root, file));
     return local.includes(resolved) || portalLocal.includes(resolved) || resolved === path.join(root, 'services/paymentCorrections.js')
       ? load(path.relative(root, resolved)) : nativeRequire(name);
   };
@@ -148,7 +148,7 @@ before(async () => {
      CREATE TABLE customers (id INT AUTO_INCREMENT PRIMARY KEY, customer_code VARCHAR(40) NOT NULL UNIQUE, full_name VARCHAR(150), phone VARCHAR(40), email VARCHAR(150), address VARCHAR(255), zone_code VARCHAR(40) NOT NULL, plan_code VARCHAR(60), latitude DECIMAL(10,7), longitude DECIMAL(10,7), location_address VARCHAR(255), status VARCHAR(20), next_pickup_date DATE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP);`);
   const con = await connection();
   try {
-    for (const file of ['requiredPasswordChange', 'customerDetails', 'recordAttribution', 'enumeration', 'customerEnumerationReviews', 'customerHousePhoto', 'customerBinPhoto', 'customerPhotoUploads', 'fieldWork', 'planBinCounts', 'customerCustomBins', 'subscriptionPricing', 'billingAccounts', 'smsNotifications', 'smsCampaigns', 'fleetOperations', 'fuelRegister', 'customerPayments', 'customerPortal', 'customerRates', 'retireLegacyPlans']) await require(`../migrations/${file}`)(con);
+    for (const file of ['requiredPasswordChange', 'customerDetails', 'recordAttribution', 'enumeration', 'customerEnumerationReviews', 'customerHousePhoto', 'customerBinPhoto', 'customerPhotoUploads', 'fieldWork', 'planBinCounts', 'customerCustomBins', 'subscriptionPricing', 'billingAccounts', 'prepaidAnniversaryBilling', 'billingVerificationMode', 'bulkBillingStatus', 'smsNotifications', 'smsCampaigns', 'fleetOperations', 'tallyBilling', 'tallyStandardFallback', 'fuelRegister', 'customerPayments', 'customerPortal', 'customerRates', 'retireLegacyPlans']) await require(`../migrations/${file}`)(con);
     await require('../migrations/consolidateLegacyStandardPlans').ensureCustomerServiceTerms(con);
     await require('../migrations/paymentCorrections')(con);
     await require('../migrations/zoneCustomerTags')(con);
@@ -183,9 +183,11 @@ beforeEach(async () => {
   const con = await connection();
   try {
     await con.query('SET FOREIGN_KEY_CHECKS = 0');
+    await con.query('TRUNCATE TABLE tally_pickups');
+    await con.query('TRUNCATE TABLE tally_switch_requests');
     for (const table of ['payment_corrections', 'customer_photo_uploads', 'enumerator_locations', 'customer_enumeration_reviews', 'enumeration_visits', 'customer_plan_rates', 'customer_plan_requests', 'customer_activation_codes', 'customer_portal_accounts', 'gateway_payments', 'payment_sessions', 'fleet_fuel', 'fleet_locations', 'fleet_stops', 'fleet_runs', 'fleet_route_stops', 'fleet_complaints', 'fleet_vehicles', 'drivers', 'collection_routes', 'sms_campaigns', 'sms_outbox', 'account_ledger', 'billing_invoices', 'billing_subscriptions', 'customer_plan_history', 'plan_prices', 'customers', 'plans', 'activity_logs', 'users', 'zones']) await con.query(`TRUNCATE TABLE ${table}`);
   } finally { await con.query('SET FOREIGN_KEY_CHECKS = 1'); con.release(); }
-  await rows("UPDATE billing_settings SET first_month_policy = 'full_month', automatic_billing = 0 WHERE id = 1");
+  await rows("UPDATE billing_settings SET first_month_policy = 'full_month', automatic_billing = 0, billing_live = 1, billing_live_from = NULL, tally_fallback_from = '2026-11-03' WHERE id = 1");
   await rows("UPDATE sms_settings SET enabled = 0, sender = '' WHERE id = 1");
   for (const [key, event] of Object.entries(require('../services/smsTemplates').events)) await rows('UPDATE sms_events SET enabled = 0, message = ? WHERE event_key = ?', [event.message, key]);
   await rows("INSERT INTO users (id, fullname, username, role) VALUES (1, 'Test Admin', 'test-admin', 'Admin')");
@@ -1005,6 +1007,25 @@ test('fleet: pickup confirmation is explicit, GPS-validated, idempotent and evid
   assert.equal((await fleetHttp(`/runs/${runId}/stops/${stop.id}/photo`, { userId: 6, role: 'Driver' })).status, 403);
 });
 
+test('fleet: collection on an upfront subscription requires a settled current bill', async () => {
+  const { runId, client } = await fleetAssigned();
+  // Use the existing route fixture and start it on prepaid terms through billing activation.
+  await rows("UPDATE billing_subscriptions SET status = 'needs_review', prepaid_anniversary = 1 WHERE customer_id = ?", [client.id]);
+  const url = `/billing/customers/${client.customer_code}`;
+  assert.equal((await http(`${url}/activate`, { method: 'POST', body: { serviceStart: '2026-11-03' } })).body.code, 1);
+  await fleetStart(runId);
+  const stop = (await fleetHttp(`/runs/${runId}`, asDriver)).body.data.stops[0];
+  const confirm = () => fleetHttp(`/runs/${runId}/stops/${stop.id}/confirm`, {
+    ...asDriver, method: 'POST', body: { ...gpsPoint(), status: 'collected', note: 'Collection confirmed' }
+  });
+  const unpaid = await confirm();
+  assert.equal(unpaid.status, 409);
+  assert.match(unpaid.body.message, /settled bill/);
+  const { amountCents } = (await account(client.customer_code)).invoices[0];
+  assert.equal((await http(`${url}/entries`, { method: 'POST', body: payment((amountCents / 100).toFixed(2)) })).status, 200);
+  assert.equal((await confirm()).body.code, 1);
+});
+
 test('fleet: valid photo upload is stored privately and read only by authorised assignment staff', async () => {
   const { runId, client } = await fleetAssigned(); await fleetStart(runId);
   await fleetHttp('/complaints', { method: 'POST', body: { customerId: client.id, description: 'Evidence requested' } });
@@ -1621,7 +1642,13 @@ test('portal: only current managers can approve; approval is idempotent and sche
   const { actor } = await activatedCustomer(); await plan('PREMIUM', '200');
   const requested = await portalService().requestPlan(actor, planInput());
   await assert.rejects(() => portalService().decide(actor, requested.id, { decision: 'approve', note: 'Try' }), /Manager/);
-  await assert.rejects(() => portalService().decide({ user_id: 1, role: 'Accountant' }, requested.id, {}), /Manager/);
+  await rows("INSERT INTO users (id, fullname, username, role) VALUES (9, 'Test Accountant', 'plan-request-accountant', 'Accountant')");
+  const accountant = { userId: 9, role: 'Accountant' };
+  assert.equal((await http('/customer-portal/plan-requests', accountant)).body.data[0].id, requested.id);
+  assert.equal((await http(`/customer-portal/plan-requests/${requested.id}`, accountant)).body.data.id, requested.id);
+  assert.equal((await http(`/customer-portal/plan-requests/${requested.id}/review`, { ...accountant, method: 'POST', body: { decision: 'reject', note: 'Try' } })).status, 403);
+  await rows('UPDATE users SET status = 0 WHERE id = 9');
+  assert.equal((await http('/customer-portal/plan-requests', accountant)).status, 403);
   const decision = { decision: 'approve', note: 'Approved service upgrade', expectedAmountCents: 20000, expectedEffectiveDate: '2026-12-01' };
   const reviews = await Promise.all([portalService().decide(managerActor, requested.id, decision), portalService().decide(managerActor, requested.id, decision)]);
   assert.equal(reviews.filter((row) => row.repeated).length, 1);
@@ -1859,7 +1886,7 @@ test('consolidate legacy Standard: copies configured counts once, preserves agre
   assert.equal(Number((await detail(other.body.data.id)).customRateCents), 19455);
 });
 
-test('standard bin plan: new accounts save the quantity and agreed price without activating billing', async () => {
+test('standard bin plan: registration issues the first bill and preserves agreed prices until renewal', async () => {
   const { STANDARD_PLAN_CODE } = require('../utils/standardBins');
   const con = await isolatedPool.getConnection();
   try { await require('../migrations/standardBinPlan')(con); } finally { con.release(); }
@@ -1878,32 +1905,36 @@ test('standard bin plan: new accounts save the quantity and agreed price without
   const detail = async (result) => (await http(`/admin/customers/${result.body.data.id}`)).body.data;
   const existing = await detail(first);
   assert.deepEqual([existing.planId, existing.customPlanBinCount, Number(existing.customRateCents), existing.billingStatus, existing.currentPlanAmount],
-    [STANDARD_PLAN_CODE, 37, 87550, 'needs_review', null]);
+    [STANDARD_PLAN_CODE, 37, 87550, 'active', null]);
+  assert.equal(first.body.data.firstBill.amountCents, 87550);
+  assert.equal((await account(existing.id)).subscription.serviceStatus, 'awaiting_payment');
   assert.equal(Number((await detail(second)).customRateCents), 2448000);
   const update = (actor, body) => http(`/admin/customers/${existing.id}`, { ...actor, method: 'PATCH', body: { ...capture(editBody()), ...body } });
   assert.equal((await update(staff, { standardBinCount: 127 })).body.code, 1);
   assert.equal(Number((await detail(first)).customRateCents), 87550);
   assert.equal((await update(staff, { standardBinCount: 127, customPlanAmount: '950' })).status, 403);
   assert.equal((await update({}, { standardBinCount: 127, customPlanAmount: '950' })).body.code, 1);
-  assert.equal(Number((await detail(first)).customRateCents), 95000);
+  assert.equal(Number((await detail(first)).customRateCents), 87550);
   const field = (await http('/admin/field-work/today', staff)).body.data;
   assert.deepEqual([field.clients, field.bins], [2, 331]);
   const planBody = { planCode: STANDARD_PLAN_CODE, name: 'Standard Plan', billingCycle: 'monthly', amount: '130', pickupFrequency: 1, graceDays: 7, status: 'active', binCount: 1 };
   const configure = (fields) => http(`/admin/plans/${tariff.id}`, { method: 'PATCH', body: { ...planBody, ...fields } });
   assert.equal((await configure({ pickupFrequency: 2 })).status, 400);
   assert.equal((await configure({})).body.data.nextEffectiveDate, '2026-12-01');
-  assert.equal(await count('billing_invoices'), 0);
-  assert.equal(await count('account_ledger'), 0);
+  assert.equal(await count('billing_invoices'), 2);
+  assert.equal(await count('account_ledger'), 2);
   assert.equal(await count('sms_outbox'), 0);
   const future = await register({ standardBinCount: 2, joinedDate: '2026-12-01' });
   assert.equal(future.body.code, 1);
   advance('2026-12-01');
   assert.equal(Number((await detail(future)).customRateCents), 26000);
+  assert.equal(Number((await detail(first)).customRateCents), 87550);
+  assert.equal(future.body.data.firstBill.periodStart, '2026-12-01');
+  advance('2026-12-03');
   assert.equal(Number((await detail(first)).customRateCents), 95000);
-  const started = await http(`/billing/customers/${existing.id}/activate`, { method: 'POST', body: { serviceStart: '2026-12-01' } });
-  assert.equal(started.body.code, 1, JSON.stringify(started.body));
+  await billing.runBilling(1, existing.id);
   assert.equal((await account(existing.id)).subscription.cycleAmountCents, 95000);
-  assert.equal(await count('billing_invoices'), 0);
+  assert.equal(await count('billing_invoices'), 4);
 });
 
 test('standard bin plan: decimal quantities persist, round estimates to pesewas and appear in enumeration totals', async () => {
@@ -1928,7 +1959,321 @@ test('standard bin plan: decimal quantities persist, round estimates to pesewas 
   assert.equal(report.status, 200, JSON.stringify(report.body));
   const review = report.body.data;
   assert.deepEqual([review.totalBins, review.missingBins, review.rows[0].subscriptionBins], [4.05, 0, 2.55]);
+  assert.equal(await count('billing_invoices'), 2);
+});
+
+test('standard bin plan: upfront bills restore month-end anchors and service follows settlement', async () => {
+  const con = await isolatedPool.getConnection();
+  try { await require('../migrations/standardBinPlan')(con); } finally { con.release(); }
+  await enableSms('bill');
+  advance('2027-01-31');
+  const created = await http('/admin/customers', { method: 'POST', body: { ...editBody(), joinedDate: '2027-01-31', standardBinCount: 1 } });
+  assert.equal(created.body.code, 1, JSON.stringify(created.body));
+  const { id, firstBill } = created.body.data;
+  assert.deepEqual([firstBill.periodStart, firstBill.periodEnd, firstBill.dueOn, firstBill.amountCents], ['2027-01-31', '2027-02-27', '2027-01-31', 12000]);
+  assert.equal(await count('sms_outbox'), 1);
+  assert.equal((await account(id)).subscription.serviceStatus, 'awaiting_payment');
+  assert.equal((await billing.runBilling(1, id)).created, 0);
+  const pay = (amount) => http(`/billing/customers/${id}/entries`, { method: 'POST', body: payment(amount) });
+  assert.equal((await pay('50')).status, 200);
+  assert.equal((await account(id)).subscription.serviceStatus, 'awaiting_payment');
+  assert.equal((await pay('70')).status, 200);
+  assert.equal((await account(id)).subscription.serviceStatus, 'active');
+  advance('2027-02-28');
+  assert.equal((await billing.runBilling(1, id)).created, 1);
+  assert.equal((await billing.runBilling(1, id)).created, 0);
+  const renewed = await account(id);
+  assert.deepEqual([renewed.invoices[0].periodStart, renewed.invoices[0].periodEnd, renewed.subscription.billEligibleFrom, renewed.subscription.serviceStatus],
+    ['2027-02-28', '2027-03-30', '2027-03-31', 'awaiting_payment']);
+  advance('2027-05-31');
+  assert.equal((await billing.runBilling(1, id)).created, 1);
+  assert.deepEqual((await account(id)).invoices.map((invoice) => invoice.periodStart), ['2027-05-31', '2027-02-28', '2027-01-31']);
+});
+
+test('billing verification: pause registration and billing runs, then schedule existing clients by their saved registration day', async () => {
+  const con = await isolatedPool.getConnection();
+  try { await require('../migrations/standardBinPlan')(con); } finally { con.release(); }
+  await customer(); // An already-active legacy account must not back-bill at cutover.
+  const settings = (billingLive) => http('/admin/billing-settings', { method: 'PATCH',
+    body: { firstMonthPolicy: 'full_month', automaticBilling: false, billingLive } });
+  assert.equal((await settings(false)).body.data.billingLive, false);
+  const register = (joinedDate) => http('/admin/customers', { method: 'POST', body: { ...editBody(), joinedDate, standardBinCount: 1 } });
+  const newClient = await register('2026-11-03');
+  const imported = await register('2026-08-31');
+  assert.equal(newClient.body.code, 1, JSON.stringify(newClient.body));
+  assert.equal(imported.body.code, 1, JSON.stringify(imported.body));
+  assert.equal(newClient.body.data.firstBill, undefined);
+  const id = imported.body.data.id;
+  const activate = (serviceStart) => http(`/billing/customers/${id}/activate`, { method: 'POST', body: { serviceStart } });
+  assert.equal((await activate('2026-11-03')).status, 409);
+  assert.equal((await http('/billing/run', { method: 'POST', body: {} })).status, 409);
+  assert.equal((await billing.runBilling(null, null, true)).created, 0);
   assert.equal(await count('billing_invoices'), 0);
+  advance('2026-12-10');
+  assert.equal((await settings(true)).body.data.billingLive, true);
+  assert.equal((await billing.runBilling(1, '12345')).created, 0);
+  assert.equal((await account('12345')).subscription.status, 'needs_review');
+  assert.match((await activate('2026-12-10')).body.message, /2026-12-31/);
+  const scheduled = await account(id);
+  assert.equal(scheduled.customer.joinedDate, '2026-08-31');
+  assert.equal(scheduled.subscription.serviceStatus, 'transition');
+  assert.equal(scheduled.invoices.length, 0);
+  advance('2026-12-31');
+  assert.equal((await billing.runBilling(1, id)).created, 1);
+  const current = await account(id);
+  assert.equal(current.invoices.length, 1);
+  assert.equal(current.invoices[0].periodStart, '2026-12-31');
+  assert.equal(current.invoices[0].periodEnd, '2027-01-30');
+  assert.equal((await http(`/billing/customers/${id}/entries`, { method: 'POST',
+    body: payment('35', { type: 'debit_adjustment', note: 'Verified opening balance from legacy account' }) })).body.code, 1);
+  const posted = await account(id);
+  assert.equal(posted.invoices.length, 1);
+  assert.equal(posted.summary.owingCents, 15500);
+});
+
+test('bulk billing status: selected accounts schedule without billing, pause safely and resume without back-billing', async () => {
+  await enableSms('bill');
+  await rows('UPDATE billing_settings SET billing_live = 0 WHERE id = 1');
+  const first = await customer({ code: '19001', joined: '2026-08-31' });
+  const second = await customer({ code: '19002', joined: '2026-09-03' });
+  const excluded = await customer({ code: '19003', joined: '2026-09-03' });
+  const inactive = await customer({ code: '19004', joined: '2026-09-03', status: 'inactive' });
+  const endpoint = '/billing/subscription-status';
+  const list = async () => {
+    const response = await http(endpoint);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body.data;
+  };
+  const send = (action, selection) => http(endpoint, { method: 'POST', body: { action, selection } });
+  const review = (accounts, ...clients) => clients.map(({ customer_code }) => accounts.find(({ id }) => id === customer_code));
+  assert.equal((await http(endpoint, { role: 'Support' })).status, 403);
+  assert.equal((await list()).billingLive, false);
+  const candidates = review((await list()).accounts, first, second);
+  assert.deepEqual(candidates.map(({ firstBillDate }) => firstBillDate), ['2026-11-30', '2026-11-03']);
+  assert.equal((await send('activate', candidates)).body.data.changed.length, 0);
+  await rows("UPDATE billing_settings SET billing_live = 1, billing_live_from = '2026-11-03' WHERE id = 1");
+  const [inactiveRow] = review((await list()).accounts, inactive);
+  assert.equal((await send('activate', [...candidates, candidates[0]])).status, 400);
+  const stale = await send('activate', [{ ...candidates[0], firstBillDate: '2026-12-31' }]);
+  assert.match(stale.body.data.skipped[0].reason, /date changed/);
+  const activated = (await send('activate', [...candidates, inactiveRow])).body.data;
+  assert.deepEqual(activated.changed.map(({ id }) => id), [first.customer_code, second.customer_code]);
+  assert.match(activated.skipped[0].reason, /inactive/);
+  assert.equal((await send('activate', candidates)).body.data.changed.length, 0);
+  assert.equal((await account(excluded.customer_code)).subscription.status, 'needs_review');
+  assert.equal(await count('billing_invoices'), 0);
+  assert.equal(await count('sms_outbox'), 0);
+  assert.equal((await billing.runBilling(1, second.customer_code)).created, 1);
+  const beforePause = await account(second.customer_code);
+  const selected = review((await list()).accounts, second);
+  await rows('UPDATE billing_settings SET billing_live = 0 WHERE id = 1');
+  assert.equal((await send('pause', selected)).body.data.changed.length, 1);
+  assert.equal((await send('pause', selected)).body.data.changed.length, 0);
+  const paused = await account(second.customer_code);
+  assert.equal(paused.customer.status, 'active');
+  assert.equal(paused.subscription.status, 'paused');
+  assert.deepEqual(paused.statement, beforePause.statement);
+  assert.deepEqual(paused.invoices, beforePause.invoices);
+  advance('2026-12-10');
+  await rows('UPDATE billing_settings SET billing_live = 1 WHERE id = 1');
+  assert.equal((await billing.runBilling(1, second.customer_code)).created, 0);
+  const resume = (await send('activate', review((await list()).accounts, second))).body.data;
+  assert.deepEqual(resume.changed, [{ id: second.customer_code, firstBillDate: '2027-01-03' }]);
+  assert.equal((await account(second.customer_code)).invoices.length, 1);
+  assert.equal((await send('pause', selected)).body.data.changed.length, 0);
+});
+
+test('tally billing: scoped pickups request approval, bill 30 bins once, and keep billed counts immutable', async () => {
+  await rows("INSERT INTO users (id,fullname,username,role,work_title) VALUES (9,'Tally Driver','tally-driver','Driver','driver')");
+  await rows(`INSERT INTO drivers (user_id, driver_code, full_name, zone_id, status)
+    SELECT 9, 'TALLY-DRIVER', 'Tally Driver', id, 'available' FROM zones WHERE zone_code = 'ZONE1'`);
+  await rows('UPDATE billing_settings SET billing_live = 0 WHERE id = 1');
+  const client = await customer({ joined: '2026-08-03' });
+  const driver = { userId: 9, role: 'Driver' };
+  const record = (bins, requestKey = randomUUID()) => http('/fleet/tally/pickups', {
+    ...driver, method: 'POST', body: { customerId: client.customer_code, bins, requestKey }
+  });
+  assert.equal((await http('/fleet/tally/customers?search=AMA', driver)).body.data.length, 1);
+  assert.equal((await record(0)).status, 400);
+  const key = randomUUID();
+  const first = await record(8, key);
+  assert.equal(first.body.code, 1, JSON.stringify(first.body));
+  assert.equal((await record(8, key)).body.data.repeated, true);
+  assert.equal((await record(9, key)).status, 409);
+  assert.equal((await record(11)).body.code, 1);
+  const requests = '/billing/tally/requests';
+  const [request] = (await http(requests)).body.data;
+  assert.equal((await http(requests, driver)).status, 403);
+  assert.equal((await http(`${requests}/${request.id}`)).body.data.blocked.includes('verification'), true);
+  assert.equal(await count('tally_switch_requests'), 1);
+  assert.equal(await count('billing_invoices'), 0);
+  await rows("UPDATE billing_settings SET billing_live = 1, billing_live_from = '2026-11-03' WHERE id = 1");
+  assert.equal((await http(`${requests}/${request.id}`)).body.data.effectiveFrom, '2026-11-03');
+  const decide = (expectedStart) => http(`${requests}/${request.id}/review`, { method: 'POST', body: { decision: 'approved', note: 'Agreed per pickup charging', expectedStart } });
+  assert.equal((await decide('2026-12-03')).status, 409);
+  assert.equal((await decide('2026-11-03')).body.data.effectiveFrom, '2026-11-03');
+  advance('2026-11-10');
+  assert.equal((await record(10)).body.code, 1);
+  const pickup = (await http('/billing/tally/pickups')).body.data.find(({ bins }) => bins === 11);
+  const correct = () => http(`/billing/tally/pickups/${pickup.id}`, { method: 'PATCH', body: { bins: 12, expectedBins: 11, note: 'Verified count' } });
+  assert.equal((await correct()).body.code, 1);
+  assert.equal((await billing.runBilling(1)).created, 0);
+  advance('2026-12-03');
+  assert.equal((await billing.runBilling(1)).created, 1);
+  assert.equal((await billing.runBilling(1)).created, 0);
+  const [invoice] = (await account()).invoices;
+  assert.deepEqual([invoice.amountCents, invoice.tallyBins, invoice.tallyRateCents, invoice.periodStart, invoice.periodEnd], [90000, 30, 3000, '2026-11-03', '2026-12-02']);
+  assert.deepEqual(invoice.tallyPickups.map(({ bins }) => bins), [8, 12, 10]);
+  assert.equal((await correct()).status, 409);
+  advance('2027-01-03');
+  assert.equal((await billing.runBilling(1)).created, 1);
+  assert.deepEqual((await account()).invoices.map(({ amountCents, tallyBins }) => [amountCents, tallyBins]), [[12000, 0], [90000, 30]]);
+});
+
+test('tally billing: the first anniversary bills uncovered earlier pickups and empty cycles use the agreed monthly amount', async () => {
+  const con = await isolatedPool.getConnection();
+  try { await require('../migrations/standardBinPlan')(con); } finally { con.release(); }
+  await rows("UPDATE billing_settings SET billing_live = 0, billing_live_from = '2026-11-13', tally_fallback_from = '2026-11-13' WHERE id = 1");
+  advance('2026-11-13');
+  const created = await http('/admin/customers', { method: 'POST', body: { ...editBody(), joinedDate: '2026-08-27', standardBinCount: 1, customPlanAmount: '155.25' } });
+  assert.equal(created.body.code, 1, JSON.stringify(created.body));
+  const { id } = created.body.data;
+  await rows("UPDATE billing_settings SET billing_live = 1 WHERE id = 1");
+  assert.equal((await http(`/billing/customers/${id}/activate`, { method: 'POST', body: { serviceStart: '2026-11-27' } })).body.code, 1);
+  await rows("INSERT INTO users (id, fullname, username, role, menu_access) VALUES (9, 'Tally Clerk', 'tally-fallback', 'Staff', '[\"driver-tally\"]')");
+  const record = (bins) => http('/fleet/tally/pickups', { userId: 9, role: 'Staff', method: 'POST',
+    body: { customerId: id, bins, requestKey: randomUUID() } });
+  assert.equal((await record(5)).body.code, 1);
+  const [request] = (await http('/billing/tally/requests')).body.data;
+  const approval = await http(`/billing/tally/requests/${request.id}/review`, { method: 'POST',
+    body: { decision: 'approved', note: 'Tally agreed on the 27th', expectedStart: '2026-11-27' } });
+  assert.equal(approval.body.code, 1, JSON.stringify(approval.body));
+  assert.equal((await account(id)).subscription.billEligibleFrom, '2026-11-27');
+  advance('2026-11-26');
+  assert.equal((await record(3)).body.code, 1);
+  assert.equal((await billing.runBilling(1, id)).created, 0);
+  advance('2026-11-27');
+  assert.equal((await billing.runBilling(1, id)).created, 1);
+  assert.equal((await billing.runBilling(1, id)).created, 0);
+  const [invoice] = (await account(id)).invoices;
+  assert.deepEqual([invoice.tallyBins, invoice.amountCents, invoice.periodStart, invoice.periodEnd],
+    [8, 24000, '2026-11-13', '2026-11-26']);
+  advance('2026-12-27');
+  assert.equal((await billing.runBilling(1, id)).created, 1);
+  const [fallback] = (await account(id)).invoices;
+  assert.deepEqual([fallback.tallyBins, fallback.amountCents, fallback.periodStart, fallback.periodEnd],
+    [0, 15525, '2026-11-27', '2026-12-26']);
+});
+
+test('tally billing: a future switch preserves an upfront invoice and charges only post-switch collections', async () => {
+  const con = await isolatedPool.getConnection();
+  try { await require('../migrations/standardBinPlan')(con); } finally { con.release(); }
+  const created = await http('/admin/customers', { method: 'POST', body: { ...editBody(), standardBinCount: 1 } });
+  assert.equal(created.body.code, 1, JSON.stringify(created.body));
+  const id = created.body.data.id;
+  await rows("INSERT INTO users (id, fullname, username, role, work_title) VALUES (9,'Tally Driver','switch-driver','Driver','driver')");
+  await rows(`INSERT INTO drivers (user_id, driver_code, full_name, zone_id, status)
+    SELECT 9, 'SWITCH-DRIVER', 'Tally Driver', id, 'available' FROM zones WHERE zone_code = 'ZONE1'`);
+  const record = (bins) => http('/fleet/tally/pickups', { userId: 9, role: 'Driver', method: 'POST',
+    body: { customerId: id, bins, requestKey: randomUUID() } });
+  assert.equal((await record(5)).body.code, 1);
+  const [r] = (await http('/billing/tally/requests')).body.data;
+  assert.equal((await http(`/billing/tally/requests/${r.id}`, {})).body.data.effectiveFrom, '2026-12-03');
+  const approval = await http(`/billing/tally/requests/${r.id}/review`, { method: 'POST',
+    body: { decision: 'approved', note: 'Move to Tally after upfront period', expectedStart: '2026-12-03' } });
+  assert.equal(approval.body.code, 1, JSON.stringify(approval.body));
+  advance('2026-12-03');
+  assert.equal((await record(2)).body.code, 1);
+  assert.equal((await billing.runBilling(1)).created, 0);
+  advance('2027-01-03');
+  assert.equal((await billing.runBilling(1)).created, 1);
+  assert.deepEqual((await account(id)).invoices.map(({ amountCents, tallyBins }) => [amountCents, tallyBins]), [[6000, 2], [12000, null]]);
+});
+
+test('tally billing: assigned visits record one pickup through confirmation, not the standalone entry point', async () => {
+  const { runId, client } = await fleetAssigned();
+  await fleetStart(runId);
+  const stop = (await fleetHttp(`/runs/${runId}`, asDriver)).body.data.stops[0];
+  const separate = await fleetHttp('/tally/pickups', { ...asDriver, method: 'POST',
+    body: { customerId: client.customer_code, bins: 2, requestKey: randomUUID() } });
+  assert.equal(separate.status, 409);
+  const url = `/runs/${runId}/stops/${stop.id}/confirm`;
+  const body = { ...gpsPoint(), status: 'collected', note: 'Emptied both bins', tallyBins: 2 };
+  assert.equal((await fleetHttp(url, { ...asDriver, method: 'POST', body })).body.code, 1);
+  assert.equal((await fleetHttp(url, { ...asDriver, method: 'POST', body })).body.data.repeated, true);
+  assert.equal(await count('tally_pickups'), 1);
+  assert.equal(await count('tally_switch_requests'), 1);
+  assert.equal((await fleetHttp(`/runs/${runId}`, asDriver)).body.data.stops[0].tallyBins, 2);
+});
+
+test('tally billing: staff of other roles can record only when the administrator assigns the menu card', async () => {
+  await customer();
+  await rows("INSERT INTO users (id, fullname, username, role) VALUES (9,'Support Recorder','tally-support','Support'), (10,'Staff Recorder','tally-staff','Staff'), (11,'Customer','tally-customer','Customer')");
+  const pickup = { method: 'POST', body: { customerId: '12345', bins: 3, requestKey: randomUUID() } };
+  const search = '/tally/customers?search=12345';
+  for (const [id, role] of [[9, 'Support'], [10, 'Staff']]) {
+    const actor = { userId: id, role };
+    assert.equal((await fleetHttp(search, actor)).status, 403);
+    assert.equal((await fleetHttp('/TALLY/customers/?search=12345', actor)).status, 403);
+    await rows('UPDATE users SET menu_access=? WHERE id=?', [require('../utils/staffMenuAccess').validateMenuAccess(['driver-tally'], role), id]);
+    assert.equal((await fleetHttp(search, actor)).body.data[0].id, '12345');
+    assert.equal((await fleetHttp('/tally/pickups', { ...pickup, ...actor, body: { ...pickup.body, requestKey: randomUUID() } })).body.code, 1);
+    assert.equal((await http('/billing/tally/requests', actor)).status, 403);
+    await rows('UPDATE users SET menu_access=? WHERE id=?', ['[]', id]);
+    assert.equal((await fleetHttp('/tally/pickups', { ...pickup, ...actor })).status, 403);
+  }
+  await rows("UPDATE users SET menu_access='[\"driver-tally\"]' WHERE id=11");
+  assert.equal((await fleetHttp(search, { userId: 11, role: 'Customer' })).status, 403);
+  assert.equal(await count('tally_pickups'), 2);
+  assert.equal(await count('tally_switch_requests'), 1);
+});
+
+test('tally billing: per-client history includes other staff and only the recorder can remove an unbilled pickup', async () => {
+  await rows('UPDATE billing_settings SET billing_live = 0 WHERE id = 1');
+  const client = await customer();
+  await customer({ code: '23456' });
+  await rows(`INSERT INTO users (id, fullname, username, role, work_title, menu_access) VALUES
+    (9,'First Driver','tally-history-driver','Driver','driver',NULL),
+    (10,'Other Recorder','tally-history-staff','Staff','other','["driver-tally"]'),
+    (11,'Outside Driver','tally-other-zone','Driver','driver',NULL)`);
+  await rows(`INSERT INTO drivers (user_id, driver_code, full_name, zone_id, status)
+    SELECT 9, 'HISTORY-DRIVER', 'First Driver', id, 'available' FROM zones WHERE zone_code = 'ZONE1'`);
+  const driver = { userId: 9, role: 'Driver' };
+  const staff = { userId: 10, role: 'Staff' };
+  const record = (actor, bins, customerId = client.customer_code) => fleetHttp('/tally/pickups', { ...actor, method: 'POST',
+    body: { customerId, bins, note: `${bins} bins verified on site`, requestKey: randomUUID() } });
+  const own = (await record(driver, 4)).body.data.id;
+  const other = (await record(staff, 6)).body.data.id;
+  const different = (await record(staff, 10, '23456')).body.data.id;
+  const subject = `/tally/customers/${client.customer_code}`;
+  const load = () => fleetHttp(`${subject}/history?page=1&limit=10`, driver);
+  const history = (await load()).body.data;
+  assert.deepEqual([history.total, history.page, history.limit], [2, 0, 10]);
+  assert.deepEqual(history.rows.map(({ id, bins, recordedBy, own: mine, canRemove }) => [id, bins, recordedBy, mine, canRemove]),
+    [[other, 6, 'Other Recorder', 0, 0], [own, 4, 'First Driver', 1, 1]]);
+  assert.deepEqual(history.rows.map(({ note }) => note), ['6 bins verified on site', '4 bins verified on site']);
+  assert.equal('reference' in history.rows[0], false);
+  assert.equal((await fleetHttp(`${subject}/history`, { userId: 11, role: 'Driver' })).status, 404);
+  const remove = (actor, id, expectedBins) => fleetHttp(`${subject}/pickups/${id}/void`, { ...actor, method: 'POST',
+    body: { expectedBins, note: 'Entered by mistake' } });
+  assert.equal((await remove(driver, other, 6)).status, 403);
+  assert.equal((await remove(staff, different, 10)).status, 404);
+  assert.equal((await remove(driver, own, 4)).body.code, 1);
+  assert.equal((await remove(driver, own, 4)).body.code, 1);
+  const voided = (await load()).body.data.rows.find(({ id }) => id === own);
+  assert.deepEqual([voided.billingStatus, voided.canRemove, voided.bins], ['Voided', 0, 4]);
+  await rows("UPDATE billing_settings SET billing_live = 1, billing_live_from = '2026-11-03' WHERE id = 1");
+  const request = (await http('/billing/tally/requests')).body.data.find(({ customerId }) => customerId === client.customer_code);
+  assert.equal((await http(`/billing/tally/requests/${request.id}/review`, { method: 'POST',
+    body: { decision: 'approved', note: 'Tally agreed', expectedStart: '2026-11-03' } })).body.code, 1);
+  advance('2026-12-03');
+  assert.equal((await billing.runBilling(1, client.customer_code)).created, 1);
+  assert.equal((await remove(staff, other, 6)).status, 409);
+  const office = (await http(`/billing/customers/${client.customer_code}/tally-history`)).body.data;
+  assert.deepEqual(office.rows.map(({ billingStatus, bins }) => [billingStatus, bins]), [['Billed', 6], ['Voided', 4]]);
+  assert.equal((await account()).hasTallyHistory, true);
+  assert.equal((await account()).invoices[0].amountCents, 18000);
+  assert.equal((await http(`/billing/customers/${client.customer_code}/tally-history`, driver)).status, 403);
 });
 
 test('standard bin plan: capturing existing quantities preserves legacy assignments, rates and pending switches', async () => {

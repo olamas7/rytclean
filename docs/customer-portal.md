@@ -35,9 +35,9 @@ Pickup booking/tracking and online complaints remain **unimplemented in this pha
 
 1. An active, started monthly billing account requests a different active monthly plan with optional notes. Validate the displayed next-cycle price/date; snapshot the original plan/quote. Submission does not change the plan or create bills.
 2. A unique generated-column index plus customer row locks enforce one pending request. Request keys/fingerprints prevent duplicate/differing retries.
-3. **Manager → Plan Change Requests:** Admin/Super Admin/Manager can search/filter, open an inline review and approve/reject with a customer-visible note. Customers/accountants cannot approve.
+3. **Accountant → Plan Change Requests:** Accountants can search and open requests and their details. Admin, Super Admin and Manager can also approve or reject with a customer-visible note.
 4. Approval revalidates current DB role, customer/billing state, original plan, target active monthly plan, absence of an existing scheduled change, and current next-cycle price. The screen shows the actual approval quote and rejects stale price/date confirmations.
-5. Approval uses existing `schedulePlan`/`customer_plan_history`. Start is the **first day of the month after approval**; late reviews never backdate changes. Existing invoice/cycle snapshots stay unchanged. Future prices still follow normal date-effective price policy.
+5. Approval uses existing `schedulePlan`/`customer_plan_history` and takes effect at the next applicable billing-cycle boundary. Late reviews never backdate changes. Existing invoice/cycle snapshots stay unchanged.
 6. Rejection leaves the plan unchanged and records the explanation. Concurrent identical reviews cannot schedule twice; conflicting reviews fail. Review, scheduling and audit commit transactionally. Approval SMS follows existing optional automatic/event switches; reviewing does not force paid messages.
 
 Accounts needing review, inactive/future-start billing, quarterly/yearly plans, missing recorded prices, existing scheduled changes and stale original plans cannot bypass these checks. Resolve in Client Billing or reject with an explanation. Manager history currently caps at 500 requests.

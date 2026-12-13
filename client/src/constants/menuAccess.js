@@ -10,8 +10,10 @@ export const staffMenuGroups = [...workspaceMenus.filter(({ key }) => key !== 'c
     }))
 }, workspaceMenus.find(({ key }) => key === 'admin')];
 
-export const allowedMenuCards = (group, role, menuAccess) => group.cards.filter(({ id, roles }) =>
-    (!roles || roles.includes(role)) && (menuAccess == null || menuAccess.includes(id)));
+const eligibleCards = (group, role) => group.cards.filter(({ roles }) => !roles || roles.includes(role));
+export const allowedMenuCards = (group, role, menuAccess) => eligibleCards(group, role).filter(({ id, defaultRoles }) =>
+    menuAccess == null ? !defaultRoles || defaultRoles.includes(role) : menuAccess.includes(id));
+export const eligibleStaffCardIds = (role) => new Set(staffMenuGroups.flatMap((group) => eligibleCards(group, role).map(({ id }) => id)));
 export const visibleStaffMenus = (role, menuAccess) => staffMenuGroups.filter((group) => allowedMenuCards(group, role, menuAccess).length > 0);
 export const allowedStaffCardIds = (role, menuAccess) => new Set(staffMenuGroups.flatMap((group) =>
     allowedMenuCards(group, role, menuAccess).map(({ id }) => id)));

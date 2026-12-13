@@ -36,11 +36,13 @@ async function main() {
       export { default as CustomerDetails } from './src/views/Management/Admin/CustomerManagement/components/CustomerDetails';
       export { CustomerPhotoViewer } from './src/views/Management/Admin/CustomerManagement/components/HousePhotoPreview';
       export { default as Billing } from './src/views/Management/Accountant/BillingWorkspace';
+      export { default as TallyBilling } from './src/views/Management/Accountant/TallyBilling';
+      export { default as RecordBinPickup } from './src/views/Management/Fleet/RecordBinPickup';
       export { default as Account } from './src/views/Management/Accountant/CustomerAccount';
       export { default as Users } from './src/views/Management/Admin/UserManager';
       export { default as UserForm } from './src/views/Management/Admin/components/UserForm';
       export { MainContext } from './src/utils/context/MainContextMenu';
-      export { defaultMenuAccessForRole, setMenuGroupAccess, staffMenuGroups, visibleStaffMenus } from './src/constants/menuAccess';
+      export { allowedStaffCardIds, defaultMenuAccessForRole, setMenuGroupAccess, staffMenuGroups, visibleStaffMenus } from './src/constants/menuAccess';
       export { default as Configuration } from './src/views/Admin/Configuration';
       export { default as Zones } from './src/views/Management/Admin/ZonesRoutes';
       export { default as RequiredPasswordChange } from './src/views/Logins/RequiredPasswordChange';
@@ -279,6 +281,12 @@ async function main() {
     assert.match(customerLargeQuantity, /name="standardBinCount"[^>]*value="7"/);
     assert.doesNotMatch(customerLargeQuantity, /name="planChoice"|name="planId"/);
     assert.doesNotMatch(render(ui.Billing, '/billing'), /Inline section navigation/);
+    assert.match(render(ui.Billing, '/billing'), /Manage Billing Status/);
+    const billingStatus = render(ui.Billing, '/billing?view=billing-status');
+    assert.match(billingStatus, /Back to Client Billing/);
+    assert.match(billingStatus, /Select all matching/);
+    assert.match(billingStatus, /Activate Selected/);
+    assert.match(billingStatus, /Pause Selected/);
     assert.match(render(ui.Billing, '/billing?view=account&customer=12345'), /Back to Client Billing/);
     assert.match(render(ui.Account, '/billing?view=account&customer=12345&action=payment', { customerId: '12345' }), /Back to Customer Account/);
     assert.match(render(ui.Users, '/users?view=new'), /Back to User Manager/);
@@ -304,6 +312,10 @@ async function main() {
     const supportForm = (menuAccess) => render(ui.UserForm, '/users?view=edit', { open: true, mode: 'edit',
       initialValues: { workTitle: 'support', role: 'Support', menuAccess }, onSubmit() {}, onCancel() {} });
     assert.equal(checkedMenus(supportForm(['support-tickets'])), 1);
+    const tallyCheckbox = supportForm(null).match(/<label\b[^>]*>(?:(?!<\/label>).)*>Record Bin Pickup<\/span><\/label>/s)?.[0];
+    assert.ok(tallyCheckbox);
+    assert.doesNotMatch(tallyCheckbox, /\b(disabled|checked)=""/);
+    assert.deepEqual(ui.visibleStaffMenus('Support', ['driver-tally']).map(({ key }) => key), ['driver']);
     assert.match(enumeratorsCheckbox(supportForm(ui.defaultMenuAccessForRole('Support'))), /\bchecked=""/);
     assert.doesNotMatch(enumeratorsCheckbox(supportForm(['support-tickets'])), /\b(disabled|checked)=""/);
     const support = ui.appMenuGroups.flatMap((group) => group.children).find((item) => item.id === 'management-support');
@@ -392,15 +404,31 @@ async function main() {
     assert.match(driverMenu, /Supervisor \/ Driver/);
     assert.match(driverMenu, /aria-label="Open Assigned Pickups"/);
     assert.doesNotMatch(driverMenu, /Open Dashboard/);
+    global.localStorage = { getItem: (key) => key === 'admin_role' ? 'Driver' : null };
+    assert.match(render(ui.WorkspaceMenu, '/management/driver', { workspace: workspaces.driver, panels: {} }), /Open Record Bin Pickup/);
+    assert.match(render(ui.RecordBinPickup, '/management/driver?panel=driver-tally'), /Search customer name or tag/);
+    global.localStorage = { getItem: (key) => key === 'admin_role' ? 'Admin' : null };
     const accountantMenu = render(ui.WorkspaceMenu, '/management/accountant', { workspace: workspaces.accountant, panels: {} });
     assert.match(accountantMenu, /aria-label="Open Fuel &amp; Cheques"/);
+    assert.match(accountantMenu, /aria-label="Open Client Billing"/);
+    assert.match(accountantMenu, /aria-label="Open Plan Change Requests"/);
+    assert.match(accountantMenu, /aria-label="Open Tally Billing"/);
+    const tallyReview = render(ui.TallyBilling, '/management/accountant?panel=accountant-tally&view=review&request=1');
+    assert.match(tallyReview, /Back to Tally Billing/);
+    assert.match(tallyReview, /Loading request/);
+    assert.doesNotMatch(managerMenu, /Open Client Billing|Open Plan Change Requests/);
+    assert.deepEqual(ui.legacyWorkspaceDestination({ search: '?panel=manager-billing&view=billing-status', hash: '#clients' },
+        workspaces.accountant, workspaces.accountant.cards.find(({ id }) => id === 'manager-billing')),
+    { pathname: '/management/accountant', search: '?panel=manager-billing&view=billing-status', hash: '#clients' });
+    assert.deepEqual(ui.visibleStaffMenus('Accountant', ['manager-billing', 'manager-plan-requests']).map(({ key }) => key), ['accountant']);
     assert.doesNotMatch(accountantMenu, /Open Dashboard/);
     assert.deepEqual(ui.visibleStaffMenus('Support', ['support-field']).map(({ key }) => key), ['support']);
     assert.deepEqual(ui.visibleStaffMenus('Support', []).map(({ key }) => key), []);
     assert.deepEqual(ui.visibleStaffMenus('Support', ['manager-field-operations']).map(({ key }) => key), []);
     const { effectiveMenuAccess, validateMenuAccess } = require('../../server/utils/staffMenuAccess');
     const staffCardIds = ui.staffMenuGroups.flatMap(({ cards }) => cards.map(({ id }) => id));
-    assert.deepEqual(JSON.parse(validateMenuAccess(staffCardIds, 'Admin')), staffCardIds);
+    const adminCardIds = [...ui.allowedStaffCardIds('Admin')];
+    assert.deepEqual(JSON.parse(validateMenuAccess(adminCardIds, 'Admin')), adminCardIds);
     assert.equal(staffCardIds.includes('support-users'), false);
     assert.throws(() => validateMenuAccess(['support-users'], 'Admin'));
     assert.deepEqual(effectiveMenuAccess('["support-users","support-tickets"]', 'Support'), ['support-tickets']);

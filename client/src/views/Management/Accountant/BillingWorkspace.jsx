@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { AccountBalanceWallet, Print, ReceiptLong, Refresh } from '@mui/icons-material';
 import { Alert, Box, Grid, Paper, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
-import { generateDueBills, getBillingAccounts, getBillingInvoices, getBillingPayments, getGatewayPayments, getPaymentCorrections,
+import { generateDueBills, getBillingAccounts, getBillingInvoices, getBillingPayments, getCustomerAccount, getGatewayPayments, getPaymentCorrections,
     requestPaymentCorrection, reviewPaymentCorrection, verifyGatewayPayment } from 'services/api/billingService';
+import { getBillingSettings } from 'services/api/billingSettingsService';
 import { PageHeader } from 'ui-component/PageLayout';
 import StatusBadge from 'ui-component/StatusBadge';
 import { AppTable, TableActionButton, TableFilter, TablePrimaryText, TableToolbar } from 'utils/controls/Tables';
@@ -12,12 +13,13 @@ import { formatCurrency, formatDate } from 'utils/formatters';
 import { LdButton } from 'utils/myButtons';
 import useInlineNavigation from 'utils/useInlineNavigation';
 import CustomerAccount from './CustomerAccount';
+import BulkBillingStatus from './BulkBillingStatus';
 import PaymentCorrectionForm from './PaymentCorrectionForm';
 import { paymentMethods, paymentMethodLabel, paymentSourceLabel } from 'utils/paymentMethods';
-import { printPaymentReceipt, printSubscriptionBill } from 'utils/accountPrinting';
+import { openPrintWindow, printAccountStatement, printPaymentReceipt, printSubscriptionBill } from 'utils/accountPrinting';
 
 const money = (cents) => formatCurrency(Number(cents) / 100);
-const sections = { account: { label: 'Customer Account' }, correction: { label: 'Correct Customer on Payment' } };
+const sections = { account: { label: 'Customer Account' }, correction: { label: 'Correct Customer on Payment' }, 'billing-status': { label: 'Manage Billing Status' } };
 const correctable = (row) => row.status === 'success' && row.environment === 'live' && row.receipt && !row.reversed && !row.correctionStatus;
 const BillingWorkspace = ({ initialTab = 'accounts' }) => {
     const [tab, setTab] = useState(initialTab);
@@ -36,12 +38,17 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
     const [paymentMethod, setPaymentMethod] = useState('all');
     const [verifying, setVerifying] = useState(null);
     const verifyLock = useRef(false);
+    const statementLock = useRef(false);
+    const [printingStatement, setPrintingStatement] = useState(null);
+    const [statementError, setStatementError] = useState('');
     const [loading, setLoading] = useState(true);
+    const [billingLive, setBillingLive] = useState(false);
     const [error, setError] = useState('');
     const [feedback, setFeedback] = useState('');
     const [query, setQuery] = useState('');
     const [filter, setFilter] = useState('all');
-    const inline = useInlineNavigation({ sections, rootLabel: 'Client Billing', contextKeys: ['customer', 'payment'], blocked: Boolean(savingCorrection) });
+    const [savingBillingStatus, setSavingBillingStatus] = useState(false);
+    const inline = useInlineNavigation({ sections, rootLabel: 'Client Billing', contextKeys: ['customer', 'payment'], blocked: Boolean(savingCorrection) || savingBillingStatus });
     const selected = inline.view === 'account' ? inline.params.get('customer') : null;
     const [confirmRun, setConfirmRun] = useState(false);
     const [running, setRunning] = useState(false);
@@ -51,12 +58,13 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
     const load = useCallback(async () => {
         setLoading(true); setError('');
         try {
-            const responses = await Promise.all([getBillingAccounts(), getBillingInvoices(), getBillingPayments(), getGatewayPayments(), getPaymentCorrections()]);
+            const responses = await Promise.all([getBillingAccounts(), getBillingInvoices(), getBillingPayments(), getGatewayPayments(), getPaymentCorrections(), getBillingSettings()]);
             const failed = responses.find((response) => response.code !== 1);
             if (failed) throw new Error(failed.message || 'Unable to load billing records.');
             setAccounts(responses[0].data); setInvoices(responses[1].data); setPayments(responses[2].data);
             setGateway(responses[3].data);
             setCorrections(responses[4].data); setCanReviewCorrections(responses[4].canReview);
+            setBillingLive(Boolean(responses[5].data.billingLive));
         } catch (err) { setError(err.response?.data?.message || err.message); }
         finally { setLoading(false); }
     }, []);
@@ -74,6 +82,28 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
     };
     const openAccount = (id) => inline.open('account', { customer: id });
     const print = (work) => { try { work(); } catch (err) { setError(err.message); } };
+    const printStatement = async (customer) => {
+        if (statementLock.current) return;
+        statementLock.current = true;
+        setPrintingStatement(customer.id);
+        setStatementError('');
+        let popup;
+        try {
+            // Reserve the print window during the click, before loading the statement.
+            popup = openPrintWindow();
+            popup.document.title = 'Loading account statement';
+            popup.document.body.textContent = 'Loading account statement…';
+            const response = await getCustomerAccount(customer.id);
+            if (response.code !== 1) throw new Error(response.message || 'Unable to load the account statement.');
+            if (!popup.closed) printAccountStatement(response.data, popup);
+        } catch (err) {
+            popup?.close();
+            setStatementError(`${customer.fullName || customer.id}: ${err.response?.data?.message || err.message}`);
+        } finally {
+            statementLock.current = false;
+            setPrintingStatement(null);
+        }
+    };
     const verify = async (id) => {
         if (verifyLock.current) return;
         verifyLock.current = true; setVerifying(id); setError('');
@@ -96,6 +126,7 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
         finally { correctionLock.current = false; setSavingCorrection(''); }
     };
     if (selected) return <CustomerAccount key={selected} customerId={selected} onBack={() => { inline.back(); load(); }} backLabel={tab === 'payments' ? 'Payments' : tab === 'invoices' ? 'Bills' : 'Client Billing'} />;
+    if (inline.view === 'billing-status') return <BulkBillingStatus navigation={inline.navigation} onSavingChange={setSavingBillingStatus} onChanged={load} />;
     if (inline.view === 'correction') {
         const paymentId = inline.params.get('payment');
         const payment = gateway.find((row) => String(row.id) === paymentId);
@@ -116,7 +147,11 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
         { id: 'balanceCents', label: 'Balance', align: 'right', sortable: true, render: (row) => `${money(Math.abs(row.balanceCents))}${row.balanceCents < 0 ? ' credit' : row.balanceCents > 0 ? ' owing' : ''}` },
         { id: 'overdueCents', label: 'Overdue', align: 'right', sortable: true, render: (row) => money(row.overdueCents) },
         { id: 'billingStatus', label: 'Billing', render: (row) => <StatusBadge label={row.billingStatus.replaceAll('_', ' ')} /> },
-        { id: 'actions', label: 'Actions', align: 'right', render: (row) => <TableActionButton label={`Open account for ${row.fullName}`} icon={<AccountBalanceWallet />} onClick={() => openAccount(row.id)} /> }
+        { id: 'actions', label: 'Actions', align: 'right', render: (row) => <Stack direction="row" spacing={1} justifyContent="flex-end">
+            <TableActionButton label={`Print statement for ${row.fullName}`} tooltip="Print statement" icon={<Print />}
+                loading={printingStatement === row.id} disabled={Boolean(printingStatement)} onClick={() => printStatement(row)} />
+            <TableActionButton label={`Open account for ${row.fullName}`} icon={<AccountBalanceWallet />} onClick={() => openAccount(row.id)} />
+        </Stack> }
     ];
     const invoiceColumns = [
         { id: 'reference', label: 'Bill / Customer', sortable: true, render: (row) => <TablePrimaryText fontSize={14} primary={row.reference} secondary={`${row.fullName} · ${row.customerId}`} /> },
@@ -178,9 +213,13 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
     return <Box sx={{ p: { xs: 1, md: 2 } }}>
         <PageHeader title="Client Billing" description="Monthly subscription accounts and debit/credit balances." actions={<>
             <LdButton variant="outlined" startIcon={<Refresh />} loading={loading} onClick={load}>Refresh</LdButton>
-            <LdButton startIcon={<ReceiptLong />} disabled={loading || Boolean(error)} onClick={() => { setRunError(''); setConfirmRun(true); }}>Generate Due Bills</LdButton>
+            <LdButton variant="outlined" onClick={() => inline.open('billing-status')}>Manage Billing Status</LdButton>
+            <LdButton startIcon={<ReceiptLong />} disabled={!billingLive || loading || Boolean(error)}
+                tooltip={!loading && !error && !billingLive ? 'Billing is paused for verification' : undefined}
+                onClick={() => { setRunError(''); setConfirmRun(true); }}>Generate Due Bills</LdButton>
         </>} />
         {feedback && <Alert severity="success" sx={{ mb: 2 }}>{feedback}</Alert>}
+        {statementError && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setStatementError('')}>{statementError}</Alert>}
         <Alert severity="info" sx={{ mb: 2 }}>To collect on a client&apos;s behalf or generate their invoice, open their Client Account. Receipts distinguish staff-recorded payments from verified client Paystack payments. Clients can pay at /pay or dial *412*99#. USSD reconciliation is not connected yet.</Alert>
         {runNotes.map((item) => <Alert severity="warning" key={item.customerId} sx={{ mb: 1 }}>{item.customerId}: {item.reason}</Alert>)}
         {!loading && !error && <Grid container spacing={2} sx={{ mb: 2 }}>{[
@@ -209,7 +248,7 @@ const BillingWorkspace = ({ initialTab = 'accounts' }) => {
         <MediumDialog open={confirmRun} onClose={() => { if (!lock.current) setConfirmRun(false); }} title="Generate Due Bills">
             <Stack spacing={2} sx={{ p: 2 }}>
                 {runError && <Alert severity="error">{runError}</Alert>}
-                <Typography variant="body2">Generate bills for completed monthly periods on activated accounts? Existing bills are not duplicated. Accounts awaiting activation/review are not charged.</Typography>
+                <Typography variant="body2">Generate eligible upfront renewals and completed legacy billing periods? Existing bills are not duplicated. Accounts awaiting activation or review are not charged.</Typography>
                 <Stack direction="row" spacing={1} justifyContent="flex-end"><LdButton variant="outlined" onClick={() => setConfirmRun(false)} disabled={running}>Cancel</LdButton><LdButton loading={running} onClick={run}>Generate Bills</LdButton></Stack>
             </Stack>
         </MediumDialog>

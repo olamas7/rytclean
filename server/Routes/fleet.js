@@ -2,20 +2,45 @@ const express = require('express');
 const fleet = require('../services/fleetOperations');
 const evidence = require('../utils/pickupEvidence');
 const fuel = require('../services/fuelRegister');
+const tally = require('../services/tallyBilling');
+const { canRecordBinPickup } = require('../utils/staffMenuAccess');
 const router = express.Router();
 const handle = (work) => async (req, res, next) => {
   try { await work(req, res, next); }
   catch (error) { res.status(error.code === 'ER_DUP_ENTRY' ? 409 : error.status || 500).json({ code: 2, message: error.code === 'ER_DUP_ENTRY' ? 'This resource, request or payment reference is already in use. Refresh before retrying.' : error.status ? error.message : 'Unable to process fleet operation. Your unsaved input has been kept.' }); }
 };
 router.use(handle(async (req, res, next) => {
-  const [user] = await fleet.query('SELECT id, role, status FROM users WHERE id = ?', [req.user.user_id]);
-  if (!user || Number(user.status) !== 1 || !['Admin', 'Super Admin', 'Manager', 'Driver', 'Supervisor', 'Accountant', 'Support'].includes(user.role)) return res.status(403).json({ code: 2, message: 'Active fleet staff access is required.' });
+  const [user] = await fleet.query('SELECT id, role, status, menu_access FROM users WHERE id = ?', [req.user.user_id]);
+  const binPickup = /^\/tally(?:\/|$)/i.test(req.path);
+  if (!user || Number(user.status) !== 1) throw fleet.fail('Active fleet staff access is required.', 403);
+  if (binPickup) {
+    if (req.user.role !== user.role || !canRecordBinPickup(user.role, user.menu_access)) throw fleet.fail('Record Bin Pickup must be assigned to your staff account.', 403);
+  } else if (!['Admin', 'Super Admin', 'Manager', 'Driver', 'Supervisor', 'Accountant', 'Support'].includes(user.role)) {
+    throw fleet.fail('Active fleet staff access is required.', 403);
+  }
   req.fleetActor = { id: Number(user.id), role: user.role };
   next();
 }));
 const reply = (res, data, message) => res.json({ code: 1, data, ...(message ? { message } : {}) });
 const operations = (req) => { if (req.fleetActor.role === 'Support') throw fleet.fail('Operational fleet access is required.', 403); };
 router.get('/options', handle(async (req, res) => reply(res, await fleet.options(req.fleetActor))));
+router.get('/tally/customers', handle(async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  return reply(res, await tally.searchCustomers(req.fleetActor, req.query.search ?? ''));
+}));
+router.get('/tally/customers/:tag', handle(async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  return reply(res, await tally.getPickupCustomer(req.fleetActor, req.params.tag));
+}));
+router.get('/tally/customers/:tag/history', handle(async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  return reply(res, await tally.pickupHistory(req.params.tag, req.query, req.fleetActor));
+}));
+router.post('/tally/customers/:tag/pickups/:id/void', handle(async (req, res) => {
+  await tally.removeOwnPickup(req.fleetActor, req.params.tag, req.params.id, req.body || {});
+  return reply(res, null, 'Pickup removed from the billable count. The history entry was retained.');
+}));
+router.post('/tally/pickups', handle(async (req, res) => reply(res, await tally.savePickup(req.fleetActor, req.body || {}))));
 router.get('/fuel/options', handle(async (req, res) => reply(res, await fuel.fuelOptions(req.fleetActor, req.query.runId))));
 router.get('/fuel', handle(async (req, res) => reply(res, await fuel.fuelReport(req.fleetActor, req.query))));
 router.get('/fuel/:id', handle(async (req, res) => reply(res, await fuel.fuelDetail(req.fleetActor, req.params.id))));

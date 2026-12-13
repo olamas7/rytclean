@@ -12,7 +12,7 @@ async function main() {
         stdin: { contents: `
             export { default as Activation } from './src/views/Customer/CustomerActivation';
             export { default as Overview } from './src/views/Customer/CustomerAccountOverview';
-            export { default as Reviews } from './src/views/Management/Admin/PlanChangeRequests';
+            export { default as Reviews } from './src/views/Management/Accountant/PlanChangeRequests';
             export { default as Booking } from './src/views/Customer/BookPickup';
             export { default as Tracking } from './src/views/Customer/PickupTracking';
             export { roleDefaultRoute } from './src/constants/appRoutes';
@@ -41,7 +41,7 @@ async function main() {
         assert.match(render(ui.Overview, '/customer/dashboard'), /Loading your account/);
         assert.match(render(ui.Overview, '/customer/subscription', { mode: 'subscription' }), /My Subscription/);
         assert.match(render(ui.Overview, '/customer/subscription?view=change&plan=HOME', { mode: 'subscription' }), /Back to My Subscription/);
-        assert.match(render(ui.Reviews, '/reviews'), /Manager or administrator access/);
+        assert.match(render(ui.Reviews, '/reviews'), /Financial staff access is required/);
         assert.match(render(ui.Booking, '/booking'), /No booking is submitted/);
         assert.match(render(ui.Tracking, '/tracking'), /not connected yet/);
         global.localStorage = { getItem: () => 'Admin' };
@@ -64,8 +64,14 @@ async function main() {
         for (const label of ['RytClean', 'Waste Collection', 'Billing &amp; Payments', 'Routes &amp; Fleet']) assert.ok(login.includes(label), label);
         assert.doesNotMatch(login, /Inventory|Storefront|PointOfSale/);
         const manager = ui.workspaceMenus.find(({ key }) => key === 'manager');
-        assert.ok(manager.cards.some((item) => item.id === 'manager-plan-requests'));
+        const accountant = ui.workspaceMenus.find(({ key }) => key === 'accountant');
+        for (const [id, path] of [['manager-billing', '/management/accountant/billing'], ['manager-plan-requests', '/management/accountant/plan-requests']]) {
+            assert.equal(manager.cards.some((item) => item.id === id), false);
+            assert.equal(accountant.cards.find((item) => item.id === id)?.path, path);
+        }
         assert.equal(manager.cards.at(-1).id, 'admin-settings');
+        global.localStorage = { getItem: () => 'Accountant' };
+        assert.match(render(ui.Reviews, '/management/accountant?panel=manager-plan-requests&view=review&request=1'), /A manager or administrator must approve or reject requests/);
         assert.equal(ui.appMenuGroups.find(({ id }) => id === 'customer-portal-group').children.length, 1);
         const overview = fs.readFileSync('src/views/Customer/CustomerAccountOverview.jsx', 'utf8');
         for (const field of ['Latest 5 Payments', 'Amount Owing', 'Available Credit', 'Overdue', 'Oldest 5 Outstanding Invoices', 'Submit for Approval', 'Latest 10 Plan Requests']) assert.ok(overview.includes(field), field);

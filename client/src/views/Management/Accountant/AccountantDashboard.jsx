@@ -34,7 +34,7 @@ const AccountantDashboard = () => {
         ['Settled Bills', data.invoices.filter((invoice) => invoice.status === 'paid').length]
     ];
     return <Box sx={{ p: { xs: 1, md: 2 } }}>
-        <PageHeader title="Accountant Dashboard" description="Live subscription billing and recorded payments." actions={<><LdButton variant="outlined" loading={loading} onClick={load}>Refresh</LdButton><LdButton component={Link} to={appRoutes.management.admin.billing}>Client Accounts</LdButton></>} />
+        <PageHeader title="Accountant Dashboard" description="Live subscription billing and recorded payments." actions={<><LdButton variant="outlined" loading={loading} onClick={load}>Refresh</LdButton><LdButton component={Link} to={appRoutes.management.accountant.billing}>Client Accounts</LdButton></>} />
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         {loading ? <Skeleton variant="rounded" height={300} /> : !error && <Grid container spacing={2}>{stats.map(([label, value]) => <Grid item xs={12} sm={6} md={4} key={label}><Paper variant="outlined" sx={{ p: 2.5, borderRadius: 2 }}><Typography variant="body2" color="text.secondary">{label}</Typography><Typography variant="h3" sx={{ mt: 1 }}>{value}</Typography></Paper></Grid>)}</Grid>}
     </Box>;

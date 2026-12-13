@@ -29,10 +29,11 @@ export default function FleetForm({ view, params, options, saving, onSave, onCan
     const { control, handleSubmit, reset, watch } = useForm({ defaultValues: {
         routeId: params.get('route') || '', driverId: '', vehicleId: '', serviceDate: today(), corridor: 100,
         registration: '', description: '', status: view === 'confirm' ? 'collected' : 'available', expectedLitres: '',
-        note: '', odometer: ''
+        note: '', odometer: '', tallyBins: ''
     } });
     const runId = params.get('run'); const entryId = params.get('entry'); const operation = params.get('operation') || 'start';
     const routeId = watch('routeId');
+    const collected = watch('status') === 'collected';
     const route = options?.routes?.find((item) => String(item.id) === String(routeId));
     const stop = run?.stops.find((item) => String(item.id) === params.get('stop'));
     const vehicle = options?.vehicles?.find((item) => String(item.id) === params.get('vehicle'));
@@ -77,6 +78,7 @@ export default function FleetForm({ view, params, options, saving, onSave, onCan
         const payload = { ...values, requestKey: request.current };
         if (view === 'confirm') {
             const form = new FormData();
+            if (values.status !== 'collected') delete payload.tallyBins;
             Object.entries({ ...payload, ...gps }).forEach(([name, value]) => form.append(name, String(value)));
             if (photo) form.append('photo', photo);
             onSave(`/runs/${runId}/stops/${stop.id}/confirm`, form);
@@ -127,6 +129,10 @@ export default function FleetForm({ view, params, options, saving, onSave, onCan
                 <Typography variant="h3">{stop.customer_name} · {stop.customer_code}</Typography><Typography>{stop.address}</Typography>
                 {(stop.photo_required || stop.complaint) && <Alert severity="warning">Photo evidence is required. {stop.complaint_note || 'This stop was flagged when assigned.'} Photograph the empty bin or site condition, avoiding faces/private interiors.</Alert>}
                 <RHFTextField name="status" label="Visit Outcome" control={control} select disabled={busy}><MenuItem value="collected">Collected</MenuItem><MenuItem value="not_collected">Not collected / access problem</MenuItem></RHFTextField>
+                {collected && <RHFTextField name="tallyBins" label={stop.tallyRequired ? 'Bins Actually Emptied' : 'Tally Bins (optional)'} control={control}
+                    disabled={busy} required={Boolean(stop.tallyRequired)} inputProps={{ inputMode: 'numeric', maxLength: 4 }}
+                    helperText={stop.tallyRequired ? 'Enter the number emptied on this visit.' : 'Only fill this in to record a Tally pickup. A first entry requests a billing review.'}
+                    rules={{ validate: (value) => (!stop.tallyRequired && !value) || /^[1-9]\d{0,3}$/.test(value) || 'Enter a whole number from 1 to 9,999' }} />}
                 <RHFTextField name="note" label="Collection / Site Condition Note" control={control} required rules={required} multiline minRows={2} inputProps={{ maxLength: 1000 }} disabled={busy} />
                 <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap"><LdButton onClick={captureGps} loading={gpsPending} disabled={saving || processing}>Capture Current GPS</LdButton><LdButton component="label" variant="outlined" loading={processing} disabled={saving || gpsPending}>Take / Choose Evidence Photo<input type="file" hidden accept="image/jpeg,image/png,image/webp" capture="environment" onChange={selectPhoto} /></LdButton></Stack>
                 <Typography variant="body2">GPS: {gps ? `${gps.latitude.toFixed(6)}, ${gps.longitude.toFixed(6)} · accuracy ${Math.round(gps.accuracy)} m` : 'Not captured'}. Confirmation needs a fresh position within 150 m of the customer.</Typography>

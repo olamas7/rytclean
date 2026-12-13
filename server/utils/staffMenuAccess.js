@@ -1,13 +1,14 @@
 const ids = new Set([
   'admin-customers', 'manager-billing', 'manager-plan-requests', 'manager-sms', 'admin-pickups', 'admin-assignments',
   'admin-routes', 'admin-complaints', 'admin-reports', 'manager-field-operations', 'admin-settings',
-  'driver-assigned-pickups', 'driver-pickup-detail', 'driver-route', 'driver-monitoring', 'driver-oversight',
-  'accountant-payments', 'accountant-invoices', 'accountant-fuel', 'accountant-reports',
+  'driver-assigned-pickups', 'driver-pickup-detail', 'driver-route', 'driver-monitoring', 'driver-oversight', 'driver-tally',
+  'accountant-payments', 'accountant-invoices', 'accountant-fuel', 'accountant-reports', 'accountant-tally',
   'support-field', 'support-tickets', 'support-issue-detail', 'support-reports', 'admin-users', 'admin-configuration'
 ]);
 const adminRoles = ['Admin', 'Super Admin'];
 const fieldRoles = [...adminRoles, 'Manager', 'Staff', 'Support'];
 const eligible = (id, role) => ids.has(id)
+  && (id !== 'accountant-tally' || [...adminRoles, 'Manager', 'Accountant'].includes(role))
   && (id !== 'manager-field-operations' || [...adminRoles, 'Manager'].includes(role))
   && (id !== 'support-field' || fieldRoles.includes(role));
 const parseMenuAccess = (value) => {
@@ -31,4 +32,10 @@ function validateMenuAccess(input, role) {
   const selected = effectiveMenuAccess(input, role);
   return selected === null ? null : JSON.stringify(selected);
 }
-module.exports = { effectiveMenuAccess, validateMenuAccess };
+function canRecordBinPickup(role, value) {
+  if (![...fieldRoles, 'Accountant', 'Driver', 'Supervisor'].includes(role)) return false;
+  if (role === 'Super Admin') return true;
+  const access = effectiveMenuAccess(value, role);
+  return access === null ? ['Driver', 'Supervisor'].includes(role) : access.includes('driver-tally');
+}
+module.exports = { effectiveMenuAccess, validateMenuAccess, canRecordBinPickup };

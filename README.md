@@ -56,7 +56,7 @@ See [Google Maps integration](docs/google-maps.md) for features, configuration a
 
 ## Client billing
 
-Open **Manager → Client Billing**, or the wallet action on a customer row, for account statements, bills, payments and receipts.
+Open **Accountant → Client Billing**, or the wallet action on a customer row, for account statements, bills, payments and receipts.
 Existing accounts require explicit monthly billing activation; the migration does not create historical arrears.
 Automatic billing is off by default and can be enabled under **Admin → Configuration → Billing**.
 See [subscription billing](docs/subscription-billing.md) for activation, scheduling, supported cycles and financial safeguards.
@@ -74,6 +74,18 @@ Copying the app files or rebuilding the containers does not migrate the existing
 4. Rebuild and restart the updated app. Check that Customer Management loads, registration shows the Standard Plan bins field, and existing customers show their recorded quantities and amounts.
 
 Do not run `setup_db.js` as a deployment migration, recreate the database, or enable automatic billing. See [subscription billing](docs/subscription-billing.md) for what the migration changes and what it preserves.
+
+## Docker update: Monthly upfront Standard billing
+
+Back up the existing database and apply `server/migrations/prepaidAnniversaryBilling.js` to the live database before starting the updated API and client. It only adds the subscription billing-mode column. Existing active subscriptions keep their current schedule; this migration creates no invoice, payment or SMS. See [subscription billing](docs/subscription-billing.md#standard-plan-monthly-upfront).
+
+Apply `server/migrations/billingVerificationMode.js` next. It starts the updated deployment in verification mode. Keep **Allow customer billing** off while checking imported records, then follow the [cutover steps](docs/subscription-billing.md#verification-and-cutover).
+
+Apply `server/migrations/bulkBillingStatus.js` before deploying **Manage Billing Status**. It adds a revision used to detect stale bulk selections and does not activate or pause any accounts.
+
+For **Tally Billing**, apply `server/migrations/tallyBilling.js` after the billing and fleet schemas and before deploying the API/client. The migration leaves all existing clients on their current billing method. See [Tally Billing](docs/subscription-billing.md#tally-billing).
+
+Then apply `server/migrations/tallyStandardFallback.js` to use the client's agreed monthly rate for Tally cycles without recordings. The migration can bring a future opening bill forward to the existing anniversary, but creates no charges itself.
 
 ## Docker update: Wrong-customer payment corrections
 

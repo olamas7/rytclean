@@ -18,12 +18,29 @@ export const MainProvider = ({ children }) => {
     } catch (err) {
       setAccess(null);
       setError(err.message);
-    } finally { setLoading(false); }
+    } finally {
+      setLoading(false);
+    }
   }, []);
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
 
-  return <MainContext.Provider value={{ permissions: access?.permissions || [], userId: access?.user_id, role: access?.role,
-    menuAccess: access ? access.menuAccess : [], loading, error, refresh }}>{children}</MainContext.Provider>;
+  return (
+    <MainContext.Provider
+      value={{
+        permissions: access?.permissions || [],
+        userId: access?.user_id,
+        role: access?.role,
+        menuAccess: access ? access.menuAccess : [],
+        loading,
+        error,
+        refresh
+      }}
+    >
+      {children}
+    </MainContext.Provider>
+  );
 };
 MainProvider.propTypes = { children: PropTypes.node.isRequired };
 
